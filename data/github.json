@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-03T07:04:36.003Z",
+  "generated_at": "2026-12-04T07:51:25.930Z",
   "user": {
     "login": "mccool1010",
     "public_repos": 24,
@@ -8,14 +8,14 @@
   "repos": [
     {
       "name": "iam-labs",
-      "summary": null,
+      "summary": "Hands-on Identity and Access Management labs built on Microsoft Entra ID, Auth0, and Windows Server Active Directory. Each lab folder has a README with the objective, steps, and screenshots.",
       "language": "Python",
       "languages": {
         "Python": 5901
       },
       "homepage": null,
       "stars": 0,
-      "pushed_at": "2026-12-02T19:17:14Z",
+      "pushed_at": "2026-12-03T18:44:11Z",
       "created_at": "2026-11-21T19:04:59Z",
       "url": "https://github.com/mccool1010/iam-labs",
       "topics": []
@@ -31,7 +31,7 @@
       },
       "homepage": "https://portfolio-v2-seven-ruddy.vercel.app",
       "stars": 0,
-      "pushed_at": "2026-12-02T02:11:30Z",
+      "pushed_at": "2026-12-03T07:04:37Z",
       "created_at": "2026-08-07T18:01:08Z",
       "url": "https://github.com/mccool1010/portfolio_v2",
       "topics": []
@@ -326,6 +326,22 @@
     }
   ],
   "events": [
+    {
+      "type": "PushEvent",
+      "repo": "mccool1010/iam-labs",
+      "at": "2026-12-02T19:10:58Z",
+      "action": null,
+      "title": null,
+      "size": null
+    },
+    {
+      "type": "PushEvent",
+      "repo": "mccool1010/iam-labs",
+      "at": "2026-12-02T14:55:30Z",
+      "action": null,
+      "title": null,
+      "size": null
+    },
     {
       "type": "PushEvent",
       "repo": "mccool1010/iam-labs",
@@ -629,18 +645,10 @@
       "action": "created",
       "title": "Empty request body for non-urlencoded content when using SIGNATURE_TYPE_QUERY OAuth signature type",
       "size": null
-    },
-    {
-      "type": "ForkEvent",
-      "repo": "authlib/authlib",
-      "at": "2026-11-10T17:35:01Z",
-      "action": "forked",
-      "title": null,
-      "size": null
     }
   ],
   "calendar": {
-    "total": 184,
+    "total": 188,
     "days": [
       [
         "2025-11-30",
@@ -2116,7 +2124,11 @@
       ],
       [
         "2026-12-03",
-        2
+        3
+      ],
+      [
+        "2026-12-04",
+        3
       ]
     ]
   }

@@ -10,6 +10,7 @@ A static site with no framework and no build step. It has an interactive 3D hero
 | `fonts/` | Geist, Geist Mono and Instrument Serif italic (latin), self-hosted and preloaded |
 | `scene.js` | 3D engine: hero terrain and the six project scenes |
 | `app.js` | Renders everything from the two data files |
+| `egg.js`, `game.js` | You'll have to find out |
 | `data/profile.json` | **Your content.** Edit this to change text, projects, stats and experience |
 | `data/github.json` | **Auto-generated.** Don't edit by hand |
 | `scripts/update-github.mjs` | Pulls your repos, PRs, events and languages from GitHub |
@@ -65,6 +66,13 @@ The site follows the visitor's local clock: light from 6:00 to 18:00, dark other
 - The live GitHub events top-up runs after the page renders. It never delays first paint.
 - Scenes draw nothing until they come near the viewport. They take their size from a ResizeObserver, never from `getBoundingClientRect()`, so mounting them causes no extra layouts.
 - The hero batches its dots by colour, so each frame makes about 100 fills instead of one per point.
+
+## Something lives in the nav
+
+> Say my two letters. Show me the way down, twice, then look left and right before I cross.
+> No keys? Knock twice on the far door, walk the hall home, and knock twice there too.
+
+The answer isn't written down anywhere, not even in the code: `egg.js` keeps only a SHA-256 hash of each way in. `game.js` loads only once one matches, so it adds nothing to page load. Esc or ✕ puts everything back.
 
 ## Run locally
 

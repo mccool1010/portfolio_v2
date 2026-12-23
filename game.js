@@ -14,6 +14,11 @@
   const FONT = '600 14px "Geist Mono", ui-monospace, monospace';
   const BUBBLE_FONT = '500 12px Geist, ui-sans-serif, system-ui, sans-serif';
   const BEST_KEY = 'hk-egg-best';
+  const ITEM_FONT_CHIP = '400 12px "Geist Mono", ui-monospace, monospace';
+  const ITEM_FONT_BTN = '500 13px Geist, ui-sans-serif, system-ui, sans-serif';
+  const BUG = 1.25; // bug drawing scale
+  const STOMP_LINES = ['Squashed.', 'Patched. With my feet.', 'Fixed with a stomp.', 'Closed as fixed.', 'Resolved. Won\'t reopen.'];
+  const OUCH_LINES = ['Ow! It\'s a feature, not a bug.', 'It bit me. Filing a ticket.', 'Ouch. Works on my machine.', 'Hey! Stack trace!'];
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const touchUI = matchMedia('(pointer: coarse)').matches;
@@ -33,6 +38,7 @@
 .egg-ui { position: fixed; z-index: 160; font: 500 12px var(--mono); color: var(--text); }
 .egg-hud { top: 72px; right: 16px; display: flex; align-items: center; gap: 12px; padding: 5px 5px 5px 14px; border: 1px solid var(--line-2); border-radius: 999px; background: rgba(var(--bg-rgb), .82); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); animation: egg-in .3s var(--ease-out) both; }
 .egg-hud .egg-got { color: var(--amber); }
+.egg-hud .egg-bugs { color: var(--coral); }
 .egg-x { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line-2); background: none; color: var(--text); font: 500 13px var(--sans); cursor: pointer; }
 .egg-x:hover { border-color: var(--muted); }
 .egg-end { left: 50%; top: 84px; transform: translateX(-50%); width: min(92vw, 380px); padding: 18px; border: 1px solid var(--line-2); border-radius: 18px; background: var(--bg-2); box-shadow: 0 20px 60px rgba(0,0,0,.35); display: flex; flex-direction: column; gap: 14px; animation: egg-up .4s var(--ease-out) both; }
@@ -46,6 +52,9 @@
 .egg-toast { left: 50%; top: 76px; transform: translateX(-50%); padding: 9px 16px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--bg-2); font: 400 13px var(--sans); color: var(--soft); animation: egg-in .3s var(--ease-out) both; max-width: 92vw; text-align: center; }
 @keyframes egg-in { from { opacity: 0; } }
 @keyframes egg-up { from { opacity: 0; transform: translate(-50%, -12px); } }
+.egg-act { right: 22px; bottom: 150px; width: 70px; height: 70px; border-radius: 50%; border: 1px solid var(--line-2); background: rgba(var(--bg-rgb), .85); color: var(--amber); font: 600 13px var(--mono); opacity: 0; transform: scale(.8); transition: opacity .15s ease, transform .15s ease; pointer-events: none; touch-action: none; -webkit-tap-highlight-color: transparent; }
+.egg-act.on { opacity: 1; transform: none; pointer-events: auto; }
+.egg-act:active { transform: scale(.92); }
 @media (max-width: 900px) { .egg-hud { top: 66px; right: 10px; } .egg-end { top: 74px; } }`;
     document.head.appendChild(st);
   }
@@ -61,7 +70,7 @@
   // ---- theme colours for the canvas -------------------------------------------------
   function readColors() {
     const cs = getComputedStyle(document.documentElement), v = (n) => cs.getPropertyValue(n).trim();
-    S.col = { amber: v('--amber'), text: v('--text'), bg2: v('--bg-2'), line: v('--line-2'), muted: v('--muted') };
+    S.col = { amber: v('--amber'), text: v('--text'), bg2: v('--bg-2'), line: v('--line-2'), muted: v('--muted'), coral: v('--coral') };
   }
 
   // ---- the level: measured from whatever page and layout the visitor has -------------
@@ -85,7 +94,7 @@
     const plats = [];
     const add = (r, kind, el) => {
       if (r.right - r.left < 10 || r.right < 0 || r.left > W) return;
-      plats.push({ x1: r.left + sx, x2: r.right + sx, y: r.top + sy, y2: r.bottom + sy, kind, el, off: false });
+      plats.push({ x1: r.left + sx, x2: r.right + sx, y: r.top + sy, y2: r.bottom + sy, kind, el, off: !!(el && el.style.visibility === 'hidden') });
     };
     page.querySelectorAll('h1, h2, .lede, .big, .section-head p, .case h3, .one, .result').forEach((el) => {
       for (const l of lineRects(el)) add({ left: l.left, right: l.right, top: l.top + (l.bottom - l.top) * 0.17, bottom: l.bottom }, 'text', el);
@@ -124,6 +133,14 @@
       }
     }
     if (S.c.ground && !plats.includes(S.c.ground)) S.c.ground = null;
+    // after a resize: crawlers move to their platform's new position, glitched text is re-placed
+    for (const b of S.bugs || []) {
+      if (b.type !== 'crawl') continue;
+      let np = null, d = 1e9;
+      for (const q of plats) if (q.el === b.p.el && Math.abs(q.y - b.p.y) < d) { d = Math.abs(q.y - b.p.y); np = q; }
+      if (np && np !== b.p) { b.x = np.x1 + (b.x - b.p.x1) * ((np.x2 - np.x1) / Math.max(1, b.p.x2 - b.p.x1)); b.sMin = 1e9; b.sMax = -1e9; b.p = np; }
+    }
+    (S.glitches || []).forEach(placeGlitch);
   }
 
   // ---- speech -------------------------------------------------------------------------
@@ -160,6 +177,7 @@
       keys: { left: false, right: false, jump: false, down: false }, touchDir: 0, touches: new Map(),
       bubble: null, queue: [], said: {}, items: [], plats: [], parts: [], glyphs: [], knocked: [],
       time: 0, got: 0, idle: 0, stink: false, hidden: false, cleanup: [],
+      bugs: [], fixed: 0, glitches: [], held: null, proj: [], returns: [], swing: null, near: null, hurtT: 0, act: null,
       nav: $('#nav'), mark: $('.mark'),
     };
     readColors();
@@ -191,15 +209,20 @@
 
     S.hud = document.createElement('div');
     S.hud.className = 'egg-ui egg-hud';
-    S.hud.innerHTML = '<span class="egg-time">0:00.0</span><span class="egg-got"></span><button class="egg-x" type="button" aria-label="Put HK back">✕</button>';
+    S.hud.innerHTML = '<span class="egg-time">0:00.0</span><span class="egg-got"></span><span class="egg-bugs"></span><button class="egg-x" type="button" aria-label="Put HK back">✕</button>';
     S.hud.querySelector('.egg-x').addEventListener('click', stop);
+    if (touchUI) {
+      S.act = document.createElement('button');
+      S.act.className = 'egg-ui egg-act'; S.act.type = 'button'; S.act.setAttribute('aria-label', 'Grab, throw or swing');
+      S.act.addEventListener('pointerdown', (e) => { e.preventDefault(); action(); });
+    }
   }
 
   function stop() {
     if (!S || S.phase === 'outro') return;
     if (S.phase === 'intro' || !S.home) { cleanup(); return; }
     S.end?.remove(); S.end = null;
-    S.hud.remove();
+    S.hud.remove(); S.act?.remove();
     S.nav.classList.remove('hide');
     S.phase = 'outro'; S.pt = 0;
     S.from = { x: S.c.x - scrollX, y: S.c.y - scrollY };
@@ -214,6 +237,7 @@
     if (S.mark) S.mark.style.visibility = '';
     if (S.stink) unstink();
     S.knocked.forEach((k) => { k.anim.cancel(); clearTimeout(k.timer); });
+    resetItems(); [...S.glitches].forEach(unglitch); S.act?.remove();
     if (S.hidden) restoreTab();
     S = null;
     window.__hkGameOn = false;
@@ -236,6 +260,7 @@
     on(window, 'keydown', (e) => {
       if (e.key === 'Escape') { e.preventDefault(); stop(); return; }
       if (S.phase === 'finish') return; // let Tab / Enter reach the end panel
+      if (/^[eExX]$/.test(e.key)) { e.preventDefault(); if (!e.repeat) action(); return; }
       const k = KEYMAP[e.key];
       if (!k) return;
       e.preventDefault();
@@ -406,10 +431,13 @@
     S.phase = 'play'; S.time = 0;
     document.body.appendChild(S.hud);
     S.hudTime = S.hud.querySelector('.egg-time'); S.hudGot = S.hud.querySelector('.egg-got');
-    say(touchUI ? 'I\'m out! Left thumb runs, right thumb jumps.' : 'I\'m out! ← → to run, Space to jump, ↓ to drop.', 3.4);
-    say(clockLine(), 3.2);
-    if (S.items.length) say(`Grab the ◆ on each project. Then find the bottom.`, 3.2);
-    else say('Find the bottom of the page.', 2.6);
+    S.hudBugs = S.hud.querySelector('.egg-bugs');
+    if (S.act) document.body.appendChild(S.act);
+    spawnBugs();
+    say(touchUI ? 'I\'m out! Left thumb runs, right thumb jumps.' : 'I\'m out! ← → run, Space jumps, ↓ drops.', 3.2);
+    if (S.bugs.length) say(touchUI ? 'Bugs in the code! Grab a chip or a button (tap grab) and fix them.' : 'Bugs in the code! Grab a chip or a button with E and fix them.', 3.8);
+    say(S.items.length ? 'Bonus ◆ on every project. Production is at the very bottom.' : 'Production is at the very bottom.', 3.2);
+    say(clockLine(), 3);
   }
 
   function finish() {
@@ -418,14 +446,17 @@
     let best = null; try { best = parseFloat(localStorage.getItem(BEST_KEY)); } catch {}
     const isBest = !(best > 0) || S.time < best;
     if (isBest) { try { localStorage.setItem(BEST_KEY, String(S.time)); } catch {} }
-    say('You found me.', 99, true);
-    S.hud.remove(); // the panel shows the time
+    const nb = S.bugs.length, left = S.bugs.filter((b) => b.alive).length;
+    say(!nb ? 'You found me.' : left ? `Shipped with ${left} bug${left > 1 ? 's' : ''}. Classic.` : '0 bugs in production. Hire this man.', 99, true);
+    S.hud.remove(); S.act?.remove(); // the panel shows the time
+    if (S.held) { sendHome(S.held, c.x, c.y - 20); S.held = null; }
     const mail = $('a[data-link="email"]')?.getAttribute('href');
     const total = S.items.length;
-    const body = `Found HK in ${fmt(S.time)}${total ? ` with ${S.got}/${total} ◆` : ''}.\nMy local time: ${new Date().toLocaleString()}`;
+    const bugLine = nb ? ` · ${nb - left}/${nb} bugs fixed` : '';
+    const body = `Found HK in ${fmt(S.time)}${total ? ` with ${S.got}/${total} ◆` : ''}${nb ? `, ${nb - left}/${nb} bugs fixed` : ''}.\nMy local time: ${new Date().toLocaleString()}`;
     S.end = document.createElement('div');
     S.end.className = 'egg-ui egg-end'; S.end.setAttribute('role', 'dialog'); S.end.setAttribute('aria-label', 'You found HK');
-    S.end.innerHTML = `<p><b>Found in ${fmt(S.time)}</b>${total ? ` · ◆ ${S.got}/${total}` : ''} · ${isBest ? '<span class="egg-new">new best</span>' : `best ${fmt(best)}`}<br>Not many people get this far. Tell him you did?</p>
+    S.end.innerHTML = `<p><b>Found in ${fmt(S.time)}</b>${total ? ` · ◆ ${S.got}/${total}` : ''}${bugLine} · ${isBest ? '<span class="egg-new">new best</span>' : `best ${fmt(best)}`}<br>${nb && !left ? 'Clean release. Not many people manage that.' : 'Not many people get this far.'} Tell him you did?</p>
       <div class="egg-row">
         ${mail ? `<a class="egg-btn primary" href="${mail}?subject=${encodeURIComponent('I found HK 👾')}&body=${encodeURIComponent(body)}">Tell Hari ✉</a>` : ''}
         <button class="egg-btn" type="button" data-a="again">Run again</button>
@@ -445,7 +476,276 @@
     Object.assign(c, { sc: SC, x: S.W * 0.5, y: 40, vx: 0, vy: 0, ground: null, pose: '', poseT: 0, frozen: false });
     S.phase = 'play'; S.time = 0; S.bubble = null; S.queue = [];
     document.body.appendChild(S.hud);
+    if (S.act) document.body.appendChild(S.act);
+    resetItems(); spawnBugs();
     say('Again! Faster this time.', 2.2);
+  }
+
+
+  // ---- bugs: they crawl the page and break it; HK fixes them with the page itself -------------
+  // Glitched text is drawn on the canvas over the element, whose own text only turns transparent:
+  // nothing reflows, and putting the colour back restores it exactly.
+  function placeGlitch(g) {
+    const r = g.el.getBoundingClientRect(), rg = document.createRange(); rg.selectNodeContents(g.el);
+    const lr = rg.getClientRects()[0] || r;
+    S.ctx.font = g.font;
+    const asc = S.ctx.measureText(g.text).fontBoundingBoxAscent || lr.height * 0.8;
+    g.x = lr.left + scrollX; g.base = lr.top + scrollY + asc;
+  }
+  function glitch(el, text) {
+    if (!el || S.glitches.some((g) => g.el === el) || !el.getBoundingClientRect().width) return null;
+    const cs = getComputedStyle(el);
+    const g = { el, text, font: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, prev: el.style.color, x: 0, base: 0 };
+    placeGlitch(g);
+    el.style.color = 'transparent';
+    S.glitches.push(g);
+    return g;
+  }
+  function unglitch(g) { if (!g) return; g.el.style.color = g.prev; S.glitches = S.glitches.filter((x) => x !== g); }
+
+  function spawnBugs() {
+    [...S.glitches].forEach(unglitch);
+    S.bugs = []; S.fixed = 0;
+    const page = currentPage(), taken = new Set();
+    const crawl = (p, el, text) => {
+      taken.add(p);
+      const span = Math.max(1, p.x2 - p.x1 - 40);
+      S.bugs.push({ type: 'crawl', p, x: p.x1 + 20 + Math.random() * span, y: p.y, dir: Math.random() < 0.5 ? -1 : 1, sp: 26 + Math.random() * 18, t: Math.random() * 9, alive: true, dead: 0, sMin: 1e9, sMax: -1e9, glitch: el ? glitch(el, text) : null });
+    };
+    // a number in the stats row becomes NaN
+    const fact = [...page.querySelectorAll('.facts li')].find((li) => /\d/.test(li.querySelector('b')?.textContent || ''));
+    const fp = fact && S.plats.find((q) => q.el === fact);
+    if (fp) crawl(fp, fact.querySelector('b'), 'NaN');
+    // case studies lose their names
+    S.plats.filter((q) => q.kind === 'card' && q.el.matches('.case')).filter((_, i) => i % 2 === 0).slice(0, 2)
+      .forEach((p) => crawl(p, p.el.querySelector('h3'), 'undefined'));
+    // the rest spread evenly down the page
+    const pool = S.plats.filter((p) => !p.off && p.el && p.x2 - p.x1 >= 90 && p.y > 200 && ['card', 'text', 'solid'].includes(p.kind) && !taken.has(p)).sort((a, b) => a.y - b.y);
+    const want = Math.max(0, 5 - S.bugs.length);
+    for (let i = 0; i < want && pool.length; i++) { const p = pool[Math.floor(((i + 0.5) / want) * pool.length)]; if (!taken.has(p)) crawl(p); }
+    // and moths, like the first computer bug ever logged (a real one, in 1947)
+    if (S.docH > innerHeight * 1.5) for (let i = 0; i < 2; i++) S.bugs.push({ type: 'moth', hx: S.W * (i ? 0.3 : 0.7), hy: S.docH * (0.28 + i * 0.32), x: 0, y: 0, t: Math.random() * 9, alive: true, dead: 0 });
+  }
+
+  function squash(b, line, vx) {
+    b.alive = false; b.dead = 0; b.vx = vx * 0.4; b.vy = -260;
+    unglitch(b.glitch); b.glitch = null;
+    S.fixed++;
+    for (let i = 0; i < 9; i++) { const a = Math.random() * 6.28; S.parts.push({ x: b.x, y: b.y - 5, vx: Math.cos(a) * 150, vy: Math.sin(a) * 150 - 60, life: 0.5, coral: true }); }
+    const left = S.bugs.filter((x) => x.alive).length;
+    say(left ? line : `${line} That was the last one. Ship it!`, left ? 2 : 3.2, true);
+  }
+
+  function resetItems() {
+    for (const it of [S.held, ...S.proj.map((p) => p.item), ...S.returns.map((r) => r.item)]) if (it) { it.el.style.visibility = ''; it.p.off = false; }
+    S.held = null; S.proj = []; S.returns = []; S.swing = null;
+  }
+  function sendHome(it, x, y) { S.returns.push({ item: it, x, y, t: 0, dur: 0.45 }); }
+
+  function pickUp(p) {
+    const el = p.el, r = el.getBoundingClientRect(), kind = p.kind === 'btn' ? 'btn' : 'chip';
+    const label = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 18) || '???';
+    S.ctx.font = kind === 'chip' ? ITEM_FONT_CHIP : ITEM_FONT_BTN;
+    S.held = { el, p, kind, label, w: S.ctx.measureText(label).width + (kind === 'chip' ? 20 : 28), h: kind === 'chip' ? 24 : 30, hx: r.left + r.width / 2 + scrollX, hy: r.top + r.height / 2 + scrollY, primary: el.classList.contains('btn-primary'), uses: 4 };
+    el.style.visibility = 'hidden'; p.off = true; // keeps its space: nothing on the page moves
+    const k = 'grab-' + kind;
+    if (!S.said[k]) {
+      S.said[k] = 1;
+      say(kind === 'chip' ? `${label}! ${touchUI ? 'Tap throw' : 'E throws it'} at a bug.` : `A ${label} racket. ${touchUI ? 'Tap swing' : 'E swings'}. Moths hate this.`, 2.8, true);
+    }
+  }
+
+  function action() {
+    if (!S || S.phase !== 'play' || S.c.frozen) return;
+    S.idle = 0;
+    const c = S.c, it = S.held;
+    if (it && it.kind === 'chip') {
+      S.held = null;
+      const x = c.x + c.face * 10, y = c.y - (c.L + 6) * c.sc, vx = c.face * 660;
+      // a gentle aim: lob it at the nearest bug ahead, so a throw in roughly the right direction lands
+      let vy = -90, best = 1e9;
+      for (const b of S.bugs) {
+        const dx = (b.x - x) * c.face, dy = b.y - 5 - y;
+        if (!b.alive || dx < 10 || dx > 420 || Math.abs(dy) > 170 || dx + Math.abs(dy) > best) continue;
+        best = dx + Math.abs(dy);
+        const t = dx / Math.abs(vx);
+        vy = clamp((dy - 0.5 * 900 * t * t) / t, -520, 260);
+      }
+      S.proj.push({ item: it, x, y, vx, vy, rot: 0, vr: c.face * 14, t: 0 });
+      c.pose = 'throw'; c.poseT = 0.22;
+    } else if (it) { if (!S.swing) S.swing = { t: 0, hits: new Set() }; }
+    else if (S.near) pickUp(S.near);
+  }
+
+  function bugStep(dt, py, vyPre) {
+    const c = S.c, sc = c.sc;
+    const hx1 = c.x - 9 * sc, hx2 = c.x + 9 * sc, hy1 = c.y - (c.L + BODY) * sc, hy2 = c.y;
+    S.hurtT = Math.max(0, S.hurtT - dt);
+    for (const b of S.bugs) {
+      b.t += dt;
+      if (!b.alive) { b.dead += dt; b.vy += 900 * dt; b.y += b.vy * dt; b.x += b.vx * dt; continue; }
+      if (b.type === 'crawl') {
+        const p = b.p;
+        b.x += b.dir * b.sp * dt;
+        if (b.x < p.x1 + 6) { b.x = p.x1 + 6; b.dir = 1; } else if (b.x > p.x2 - 6) { b.x = p.x2 - 6; b.dir = -1; }
+        b.y = p.y; b.sMin = Math.min(b.sMin, b.x); b.sMax = Math.max(b.sMax, b.x);
+      } else {
+        // moths drift, and veer away when HK gets close
+        const fx = b.x - c.x, fy = b.y - (c.y - 20), d = Math.hypot(fx, fy) || 1, push = d < 110 ? (110 - d) * 0.5 : 0;
+        b.ox = (b.ox || 0) + ((fx / d) * push - (b.ox || 0)) * Math.min(1, dt * 3);
+        b.oy = (b.oy || 0) + ((fy / d) * push - (b.oy || 0)) * Math.min(1, dt * 3);
+        b.x = b.hx + Math.sin(b.t * 0.9) * 80 + Math.sin(b.t * 2.3) * 14 + b.ox;
+        b.y = b.hy + Math.sin(b.t * 1.3) * 34 + Math.cos(b.t * 3.1) * 8 + b.oy;
+      }
+      if (S.phase !== 'play' || c.frozen) continue;
+      const crawler = b.type === 'crawl';
+      const bx1 = b.x - 9 * BUG, bx2 = b.x + 9 * BUG, by1 = b.y - (crawler ? 10 : 7) * BUG, by2 = b.y + (crawler ? 0 : 6) * BUG;
+      if (hx2 < bx1 || hx1 > bx2 || hy2 < by1 || hy1 > by2) continue;
+      if (vyPre > 100 && py <= by1 + 8) { squash(b, STOMP_LINES[S.fixed % STOMP_LINES.length], 0); c.vy = -540; c.ground = null; c.squash = -0.2; continue; }
+      if (S.hurtT <= 0) {
+        S.hurtT = 0.9;
+        const away = c.x < b.x ? -1 : 1;
+        c.vx = away * 340; c.vy = -330; c.ground = null; c.squash = 0.4;
+        say(crawler ? OUCH_LINES[Math.floor(Math.random() * OUCH_LINES.length)] : 'Shoo! Get it off me!', 2.2, true);
+      }
+    }
+
+    // thrown chips
+    for (const pr of S.proj) {
+      pr.t += dt; pr.vy += 900 * dt; pr.x += pr.vx * dt; pr.y += pr.vy * dt; pr.rot += pr.vr * dt;
+      if (!pr.hit) for (const b of S.bugs) {
+        if (b.alive && Math.abs(b.x - pr.x) < 16 + pr.item.w / 3 && Math.abs(b.y - 5 - pr.y) < 24) { pr.hit = true; pr.vx *= -0.3; pr.vy = -220; squash(b, `Fixed with ${pr.item.label}.`, pr.vx * -2); break; }
+      }
+      if (pr.t > (pr.hit ? 0.35 : 0.9) || pr.y > scrollY + innerHeight + 60) { pr.done = true; sendHome(pr.item, pr.x, pr.y); }
+    }
+    S.proj = S.proj.filter((p) => !p.done);
+    for (const r of S.returns) if ((r.t += dt) >= r.dur) { r.item.el.style.visibility = ''; r.item.p.off = false; r.done = true; }
+    S.returns = S.returns.filter((r) => !r.done);
+
+    // the racket
+    if (S.swing) {
+      const sw = S.swing; sw.t += dt;
+      if (sw.t > 0.05 && sw.t < 0.22 && S.held) for (const b of S.bugs) {
+        if (!b.alive || sw.hits.has(b)) continue;
+        const dx = (b.x - c.x) * c.face, dy = b.y - 5 - (c.y - (c.L + 6) * sc);
+        if (dx > -12 && dx < 26 + S.held.w && Math.abs(dy) < 50) { sw.hits.add(b); squash(b, `Fixed with ${S.held.label}.`, c.face * 460); }
+      }
+      if (sw.t > 0.3) {
+        S.swing = null;
+        if (S.held && --S.held.uses <= 0) { const it = S.held; S.held = null; say(`${it.label} needs a rest.`, 1.8); sendHome(it, c.x + c.face * 14, c.y - 20); }
+      }
+    }
+
+    // what HK could pick up right now
+    S.near = null;
+    const pickable = (p) => p && !p.off && p.el && ((p.kind === 'chip' && p.el.matches('.chips li')) || p.kind === 'btn');
+    if (!S.held && S.phase === 'play' && pickable(c.ground)) S.near = c.ground; // what HK stands on comes first
+    else if (!S.held && S.phase === 'play') {
+      const cx = c.x, cy = c.y - (c.L + 6) * sc;
+      let bd = 30;
+      for (const p of S.plats) {
+        if (!pickable(p)) continue;
+        const dx = cx < p.x1 ? p.x1 - cx : cx > p.x2 ? cx - p.x2 : 0, dy = cy < p.y ? p.y - cy : cy > p.y2 ? cy - p.y2 : 0;
+        const d = Math.hypot(dx, dy);
+        if (d < bd) { bd = d; S.near = p; }
+      }
+    }
+    if (S.act) {
+      const l = S.held ? (S.held.kind === 'chip' ? 'throw' : 'swing') : S.near ? 'grab' : '';
+      if (S.act.dataset.l !== l) { S.act.dataset.l = l; if (l) S.act.textContent = l; S.act.classList.toggle('on', !!l); }
+    }
+  }
+
+  function drawBeetle(ctx, b) {
+    const col = S.col, d = b.dir, st = Math.sin(b.t * 18);
+    ctx.strokeStyle = col.coral; ctx.fillStyle = col.coral; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = -1; i <= 1; i++) { const lx = i * 3.6, sw = (i === 0 ? -st : st) * 1.6; ctx.moveTo(lx, -4); ctx.lineTo(lx + sw, 0); }
+    ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, -5.6, 6.5, 4.3, 0, 0, 6.28); ctx.fill();
+    ctx.beginPath(); ctx.arc(d * 6.6, -6.2, 2.6, 0, 6.28); ctx.fill();
+    ctx.strokeStyle = col.bg2; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(-1, -9.6); ctx.lineTo(-1, -1.8); ctx.stroke();
+    ctx.strokeStyle = col.coral; ctx.beginPath(); ctx.moveTo(d * 7.6, -8); ctx.lineTo(d * 10.6, -11.5 + st); ctx.moveTo(d * 6.6, -8.4); ctx.lineTo(d * 8, -12.6 - st); ctx.stroke();
+  }
+  function drawMoth(ctx, b) {
+    const col = S.col, f = Math.abs(Math.sin(b.t * 22));
+    ctx.fillStyle = col.muted;
+    for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(0, -1); ctx.lineTo(sgn * 9.5, -2 - 7 * f); ctx.lineTo(sgn * 7.5, 3.5); ctx.closePath(); ctx.fill(); }
+    ctx.fillStyle = col.text; ctx.beginPath(); ctx.ellipse(0, 0, 1.9, 4.6, 0, 0, 6.28); ctx.fill();
+    ctx.strokeStyle = col.text; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(-1, -4); ctx.lineTo(-3.2, -7.6); ctx.moveTo(1, -4); ctx.lineTo(3.2, -7.6); ctx.stroke();
+  }
+
+  function drawBugs(ctx, ox, oy, w, h) {
+    const col = S.col;
+    // red squiggles wherever a crawler has walked, like a compiler error
+    ctx.strokeStyle = col.coral; ctx.lineWidth = 1.2;
+    for (const b of S.bugs) {
+      if (b.type !== 'crawl' || b.sMax <= b.sMin) continue;
+      const a = b.alive ? 0.85 : 0.85 - b.dead * 2;
+      const y = (b.p.kind === 'text' ? b.p.y2 - 2 : b.p.y + 3) - oy;
+      if (a <= 0 || y < -10 || y > h + 10) continue;
+      ctx.globalAlpha = a; ctx.beginPath();
+      for (let x = b.sMin, k = 0; x <= b.sMax; x += 3, k++) { const yy = y + (k % 2 ? 1.6 : -1.6); k ? ctx.lineTo(x - ox, yy) : ctx.moveTo(x - ox, yy); }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    // undefined, NaN: drawn where the real text was
+    for (const g of S.glitches) {
+      const j = Math.random() < 0.06 ? (Math.random() - 0.5) * 4 : 0;
+      ctx.font = g.font; ctx.fillStyle = col.coral; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(g.text, g.x - ox + j, g.base - oy);
+    }
+    for (const b of S.bugs) {
+      if (!b.alive && b.dead > 1) continue;
+      const x = b.x - ox, y = b.y - oy;
+      if (y < -40 || y > h + 40 || x < -40 || x > w + 40) continue;
+      ctx.save(); ctx.translate(x, y); ctx.scale(BUG, BUG);
+      if (!b.alive) { ctx.globalAlpha = Math.max(0, 1 - b.dead); ctx.rotate(b.dead * 9); }
+      b.type === 'crawl' ? drawBeetle(ctx, b) : drawMoth(ctx, b);
+      ctx.restore();
+    }
+  }
+
+  function drawPill(ctx, x, y, it, rot) {
+    const col = S.col;
+    ctx.save(); ctx.translate(x, y); if (rot) ctx.rotate(rot);
+    ctx.beginPath(); ctx.roundRect(-it.w / 2, -it.h / 2, it.w, it.h, it.h / 2);
+    ctx.fillStyle = it.primary ? col.text : col.bg2; ctx.fill();
+    ctx.strokeStyle = it.primary ? col.text : col.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = it.primary ? col.bg2 : col.text;
+    ctx.font = it.kind === 'chip' ? ITEM_FONT_CHIP : ITEM_FONT_BTN; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, 0, 1);
+    ctx.restore();
+  }
+
+  function drawItems(ctx, ox, oy) {
+    const c = S.c, col = S.col;
+    for (const pr of S.proj) drawPill(ctx, pr.x - ox, pr.y - oy, pr.item, pr.rot);
+    for (const r of S.returns) {
+      const u = r.t / r.dur, e = u * u * (3 - 2 * u);
+      drawPill(ctx, r.x + (r.item.hx - r.x) * e - ox, r.y + (r.item.hy - r.y) * e - 60 * 4 * u * (1 - u) - oy, r.item, (1 - e) * 4);
+    }
+    const it = S.held;
+    if (it && it.kind === 'chip') drawPill(ctx, c.x - ox, c.y - oy - (c.L + BODY) * c.sc - it.h / 2 - 4, it, 0);
+    else if (it) {
+      const sw = S.swing ? Math.min(1, S.swing.t / 0.22) : 0, ease = 1 - Math.pow(1 - sw, 3);
+      const ang = c.face * (-0.9 + ease * 2.4); // wind-up to follow-through
+      const gx = c.x - ox + c.face * 9 * c.sc, gy = c.y - oy - (c.L + 6) * c.sc;
+      if (S.swing && S.swing.t < 0.28) {
+        const base = c.face > 0 ? 0 : Math.PI;
+        ctx.save(); ctx.globalAlpha = 0.35 * (1 - S.swing.t / 0.28); ctx.strokeStyle = col.amber; ctx.lineWidth = 3; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.arc(gx, gy, it.w * 0.9, base + c.face * -0.9, base + ang, c.face < 0); ctx.stroke(); ctx.restore();
+      }
+      ctx.save(); ctx.translate(gx, gy); ctx.rotate(ang); drawPill(ctx, (c.face * it.w) / 2, 0, it, 0); ctx.restore();
+    }
+    // desktop hint: the key that picks this up
+    if (S.near && !touchUI && S.phase === 'play') {
+      const p = S.near, x = (p.x1 + p.x2) / 2 - ox, y = p.y - oy - 14 + Math.sin(S.t * 5) * 1.5;
+      ctx.save(); ctx.strokeStyle = col.amber; ctx.fillStyle = col.bg2; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(x - 8, y - 8, 16, 16, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = col.amber; ctx.font = '600 10px "Geist Mono", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('E', x, y + 0.5);
+      ctx.restore();
+    }
   }
 
   // ---- simulation -----------------------------------------------------------------------------
@@ -465,7 +765,7 @@
     if (S.idle > 9 && S.phase === 'play' && c.ground) { S.idle = -20; say(touchUI ? 'Hello? Slide your left thumb.' : 'Hello? Arrow keys.', 2.4); }
 
     // run
-    const control = S.phase === 'play';
+    const control = S.phase === 'play' && S.hurtT < 0.55;
     const dir = control ? (S.touchDir || (S.keys.right ? 1 : 0) - (S.keys.left ? 1 : 0)) : 0;
     const a = (c.ground ? ACC_G : ACC_A) * dt;
     c.vx += clamp(dir * RUN - c.vx, -a, a);
@@ -480,6 +780,7 @@
 
     const px = c.x, py = c.y;
     c.x += c.vx * dt; c.y += c.vy * dt;
+    const vyPre = c.vy;
     const hw = 12 * c.sc;
     if (c.x < hw) { c.x = hw; c.vx = 0; } else if (c.x > S.W - hw) { c.x = S.W - hw; c.vx = 0; }
 
@@ -506,6 +807,7 @@
     }
 
     for (const it of S.items) if (!it.got && Math.hypot(it.x - c.x, it.y - (c.y - (c.L + 6) * c.sc)) < 22) collect(it);
+    bugStep(dt, py, vyPre);
 
     if (c.ground && Math.abs(c.vx) > 20) c.walk += Math.abs(c.vx) * dt * 0.085;
     c.squash += (0 - c.squash) * Math.min(1, dt * 14);
@@ -580,7 +882,7 @@
     if (!S) return;
     camera(dt);
     draw();
-    if (S.hudTime) { S.hudTime.textContent = fmt(S.time); S.hudGot.textContent = S.items.length ? `◆ ${S.got}/${S.items.length}` : ''; }
+    if (S.hudTime) { S.hudTime.textContent = fmt(S.time); S.hudGot.textContent = S.items.length ? `◆ ${S.got}/${S.items.length}` : ''; if (S.hudBugs) S.hudBugs.textContent = S.bugs.length ? `bugs ${S.fixed}/${S.bugs.length}` : ''; }
     S.raf = requestAnimationFrame(tick);
   }
 
@@ -604,8 +906,7 @@
         ctx.restore();
       });
     }
-    ctx.fillStyle = col.amber;
-    for (const p of S.parts) { ctx.globalAlpha = p.life / 0.55; ctx.fillRect(p.x - ox - 1.5, p.y - oy - 1.5, 3, 3); }
+    for (const p of S.parts) { ctx.fillStyle = p.coral ? col.coral : col.amber; ctx.globalAlpha = p.life / 0.55; ctx.fillRect(p.x - ox - 1.5, p.y - oy - 1.5, 3, 3); }
     ctx.globalAlpha = 1;
     for (const g of S.glyphs) {
       ctx.save(); ctx.translate(g.x - ox, g.y - oy); ctx.rotate(g.rot);
@@ -613,8 +914,10 @@
     }
 
     if (S.stink) { const k = S.stink; ctx.font = k.font; ctx.fillStyle = k.color; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText('st', k.x - ox, k.base - oy); }
+    drawBugs(ctx, ox, oy, w, h);
     drawHK(ctx, S.c.x - ox, S.c.y - oy);
-    if (S.bubble) drawBubble(ctx, S.c.x - ox, S.c.y - oy - (S.c.L + BODY) * S.c.sc - 6);
+    drawItems(ctx, ox, oy);
+    if (S.bubble) drawBubble(ctx, S.c.x - ox, S.c.y - oy - (S.c.L + BODY) * S.c.sc - 6 - (S.held && S.held.kind === 'chip' ? S.held.h + 6 : 0));
     if (touchUI && S.phase === 'play' && S.time < 5) drawThumbs(ctx, w, h, 1 - Math.max(0, S.time - 3.5) / 1.5);
   }
 
@@ -653,8 +956,10 @@
       for (const i of [-1, 1]) {
         const sx = i * (tw / 2 + 0.5);
         let hx, hy, ex, ey;
-        if (c.pose === 'shield') { ex = sx + i * 3; ey = top - 1; hx = i * 2; hy = top - 4; }
-        else if (c.pose === 'point' && i === c.face) { ex = sx + i * A * 0.6; ey = shY - 2; hx = sx + i * A * 1.3; hy = shY - 5; }
+        if (S.held && S.held.kind === 'chip') { ex = sx + i * 2.5; ey = top - 2; hx = i * 3; hy = top - 6; }
+        else if (S.held && i === c.face) { ex = sx + i * 3; ey = shY - 1; hx = sx + i * 5; hy = shY - 1; }
+        else if (c.pose === 'shield') { ex = sx + i * 3; ey = top - 1; hx = i * 2; hy = top - 4; }
+        else if ((c.pose === 'point' || c.pose === 'throw') && i === c.face) { ex = sx + i * A * 0.6; ey = shY - 2; hx = sx + i * A * 1.3; hy = shY - 5; }
         else if (!c.ground && S.phase !== 'intro' && S.phase !== 'outro' && c.vy < 0) { ex = sx + i * 3; ey = shY - 3; hx = sx + i * 4; hy = shY - A; }
         else {
           const sw = c.ground && Math.abs(c.vx) > 20 ? Math.sin(c.walk + (i < 0 ? Math.PI : 0)) * 0.8 : Math.sin(S.t * 2 + i) * 0.12;

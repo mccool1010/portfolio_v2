@@ -9,6 +9,8 @@
   const G = 2300, MAXFALL = 1150;  // gravity, terminal speed (px/s)
   const RUN = 250, ACC_G = 2600, ACC_A = 1600;
   const JUMP = 720, BOUNCE = 980, COYOTE = 0.1, BUFFER = 0.12;
+  const AIR_JUMPS = 2, AIR_JUMP = 700; // two more jumps in mid-air: a triple jump
+  const PAD_GAP = 300;                 // a climb taller than this gets a jump pad
   const LEG = 9, ARM = 7, BODY = 12, HW = 7; // limb lengths, body height, half foot-span
   const SC = 1.8; // out of the nav HK stretches to this size (it was squeezed in there)
   const FONT = '600 14px "Geist Mono", ui-monospace, monospace';
@@ -18,6 +20,24 @@
   const ITEM_FONT_BTN = '500 13px Geist, ui-sans-serif, system-ui, sans-serif';
   const BUG = 1.25; // bug drawing scale
   const STOMP_LINES = ['Squashed.', 'Patched. With my feet.', 'Fixed with a stomp.', 'Closed as fixed.', 'Resolved. Won\'t reopen.'];
+  const DOOR_SEL = '.link-grid a, .repo'; // cards that are secretly doors: ↓ goes in, out of another one
+  const DOOR_LINES = ['Wormhole. Don\'t tell physics.', 'Shortcut!', 'Teleporting is just a fancy link.', 'Same page, different door.'];
+  const EDIT_LINES = ['Better.', 'Fixed the copy.', 'Hari won\'t notice.', 'Much more honest.', 'Shipped to production.'];
+  const INFLATE_LINES = ['Rounded up. Slightly.', 'Recruiters love big numbers.', 'Accounting says that\'s fine.', 'Source: trust me.'];
+  // HK's edits to the page copy, by the text they replace. Anything else gets the generic treatment.
+  const REWRITES = {
+    'builds things that think.': ['breaks things that work.', 'builds things. HK breaks them.', 'builds things that jump.'],
+    'Hari Krishna': ['Hari & HK', 'HK\'s human', 'Hari "HK" Krishna'],
+    'Systems, not demos.': ['Demos, not systems.', 'Systems, not bugs. Mostly.'],
+    'Fresh from the repo.': ['Fresh from the oven.', 'Fresh from Stack Overflow.'],
+    "What I've been doing lately.": ["What HK's been doing lately.", 'Mostly jumping on this page.'],
+    "Where I've worked and what I've won.": ["Where I've worked and what HK broke.", "Where I've lurked and what I've won."],
+    "Code in other people's projects.": ["Bugs in other people's projects.", "Fixes in other people's projects. They said thanks."],
+    "Let's build something": ["Let's break something", "Let's jump on something"],
+    'real.': ['unreal.', 'weird.', 'with HK.'],
+    'Software Engineer · AI/ML': ['Senior Jump Engineer', 'Software Engineer · HK\'s ride'],
+  };
+  const LOREM = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua'.split(' ');
   const OUCH_LINES = ['Ow! It\'s a feature, not a bug.', 'It bit me. Filing a ticket.', 'Ouch. Works on my machine.', 'Hey! Stack trace!'];
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -70,7 +90,7 @@
   // ---- theme colours for the canvas -------------------------------------------------
   function readColors() {
     const cs = getComputedStyle(document.documentElement), v = (n) => cs.getPropertyValue(n).trim();
-    S.col = { amber: v('--amber'), text: v('--text'), bg2: v('--bg-2'), line: v('--line-2'), muted: v('--muted'), coral: v('--coral') };
+    S.col = { bg: v('--bg'), amber: v('--amber'), text: v('--text'), bg2: v('--bg-2'), line: v('--line-2'), muted: v('--muted'), coral: v('--coral') };
   }
 
   // ---- the level: measured from whatever page and layout the visitor has -------------
@@ -94,10 +114,10 @@
     const plats = [];
     const add = (r, kind, el) => {
       if (r.right - r.left < 10 || r.right < 0 || r.left > W) return;
-      plats.push({ x1: r.left + sx, x2: r.right + sx, y: r.top + sy, y2: r.bottom + sy, kind, el, off: !!(el && el.style.visibility === 'hidden') });
+      plats.push({ x1: r.left + sx, x2: r.right + sx, y: r.top + sy, y2: r.bottom + sy, lt: (r.lt ?? r.top) + sy, kind, el, off: !!(el && el.style.visibility === 'hidden'), door: kind === 'card' && !!el && el.matches(DOOR_SEL) });
     };
     page.querySelectorAll('h1, h2, .lede, .big, .section-head p, .case h3, .one, .result').forEach((el) => {
-      for (const l of lineRects(el)) add({ left: l.left, right: l.right, top: l.top + (l.bottom - l.top) * 0.17, bottom: l.bottom }, 'text', el);
+      for (const l of lineRects(el)) add({ left: l.left, right: l.right, top: l.top + (l.bottom - l.top) * 0.17, bottom: l.bottom, lt: l.top }, 'text', el);
     });
     const each = (sel, kind) => page.querySelectorAll(sel).forEach((el) => add(el.getBoundingClientRect(), kind, el));
     each('.case, .repo, .go-card, .panel, .link-grid a', 'card');
@@ -110,6 +130,24 @@
     plats.push({ x1: -1e4, x2: 1e4, y: docH - 2, y2: docH + 50, kind: 'goal', el: null, off: false });
     S.plats = plats; S.W = W; S.docH = docH;
 
+    // jump pads: wherever the nearest ledge above is out of triple-jump reach, a spring on the
+    // platform below launches HK up to it (and shows where the way up is)
+    S.pads = [];
+    const solid = plats.filter((p) => p.kind !== 'goal' && p.x2 - p.x1 > 40);
+    for (const p of solid) {
+      let gap = 1e9, above = null;
+      for (const q of solid) {
+        if (q.y >= p.y - 4 || q.kind === 'btn') continue; // aim for somewhere HK can stand, not a bouncy button
+        const dx = Math.max(0, q.x1 - p.x2, p.x1 - q.x2);
+        if (dx <= 260 && p.y - q.y < gap) { gap = p.y - q.y; above = q; }
+      }
+      if (!above || gap < PAD_GAP || gap > 900) continue;
+      const x = clamp((Math.max(p.x1, above.x1) + Math.min(p.x2, above.x2)) / 2 || (above.x1 + above.x2) / 2, p.x1 + 16, p.x2 - 16);
+      if (S.pads.some((d) => Math.abs(d.x - x) < 140 && Math.abs(d.p.y - p.y) < 80)) continue;
+      const v = Math.sqrt(2 * G * (gap + 46)), tx = clamp(x, above.x1 + 24, above.x2 - 24);
+      S.pads.push({ p, x, v, vx: (tx - x) / (v / G), t: 0 }); // vx: drifts onto a ledge that's off to the side
+    }
+
     // collectibles: one per case study on this page, with a line about it
     const old = S.items || [];
     S.items = [...page.querySelectorAll('.case')].map((el, i) => {
@@ -120,10 +158,18 @@
       return { x: r.right + sx - 34, y: r.top + sy - 18, got: old[i]?.got || false, fact: `${title}. ${res ? res.charAt(0).toUpperCase() + res.slice(1) + '.' : merged}`.trim() };
     });
 
+    // things to play with: the hero terrain ripples, the language bar holds paint, the heatmap lights up
+    const hero = page.querySelector('#hero-scene'), hr = hero && hero.getBoundingClientRect();
+    S.hero = hr && hr.width ? { x1: hr.left + sx, y1: hr.top + sy, x2: hr.right + sx, y2: hr.bottom + sy } : null;
+    const lb = page.querySelector('#langbar'), lr = lb && lb.getBoundingClientRect();
+    S.paintSpot = lr && lr.width ? { x: lr.left + lr.width * 0.5 + sx, y: lr.top + sy - 18 } : null;
+    S.heatEl = page.querySelector('#heatmap');
+    for (const e of S.edits.values()) layoutEdit(e);
+
     // the headline gag: "think" can lose its h
     S.think = null;
     const em = page.querySelector('h1 em');
-    if (em && !S.stink) {
+    if (em && !S.stink && !S.edits.has(em)) {
       const node = [...em.childNodes].find((n) => n.nodeType === 3 && n.data.includes('think'));
       if (node) {
         const i = node.data.indexOf('think'), rg = document.createRange();
@@ -173,11 +219,13 @@
 
     S = {
       canvas, ctx: canvas.getContext('2d'), raf: 0, last: 0, acc: 0, t: 0, phase: 'intro', pt: 0,
-      c: { sc: 1, x: 0, y: 0, vx: 0, vy: 0, face: 1, ground: null, L: 0, squash: 0, walk: 0, pose: '', poseT: 0, coyote: 0, buffer: 0, ignore: null, ignoreT: 0, frozen: false, tremble: 0 },
+      c: { sc: 1, vis: 1, air: 0, spin: 0, padT: 0, x: 0, y: 0, vx: 0, vy: 0, face: 1, ground: null, L: 0, squash: 0, walk: 0, pose: '', poseT: 0, coyote: 0, buffer: 0, ignore: null, ignoreT: 0, frozen: false, tremble: 0 },
       keys: { left: false, right: false, jump: false, down: false }, touchDir: 0, touches: new Map(),
       bubble: null, queue: [], said: {}, items: [], plats: [], parts: [], glyphs: [], knocked: [],
       time: 0, got: 0, idle: 0, stink: false, hidden: false, cleanup: [],
-      bugs: [], fixed: 0, glitches: [], held: null, proj: [], returns: [], swing: null, near: null, hurtT: 0, act: null,
+      edits: new Map(), cyc: new WeakMap(), editN: 0, editT: null, editKey: '', stillT: 0, sel: [], prints: [], paint: null, paintCD: 0, paintSpot: null,
+      anims: [], timers: [], door: null, cord: { a: 0, va: 0, cd: 0, pull: 0 }, navR: null, navT: 0, bonks: new Map(), hero: null, heatEl: null,
+      pads: [], bugs: [], fixed: 0, glitches: [], held: null, proj: [], returns: [], swing: null, near: null, hurtT: 0, act: null,
       nav: $('#nav'), mark: $('.mark'),
     };
     readColors();
@@ -194,7 +242,7 @@
       const nr = { left: n.offsetLeft - n.offsetWidth / 2, top: n.offsetTop, bottom: n.offsetTop + n.offsetHeight };
       if (showing) {
         const r = { left: nr.left + m.offsetLeft, top: nr.top + m.offsetTop, width: m.offsetWidth, height: m.offsetHeight };
-        S.home = { mode: 'mark', x: r.left + r.width / 2, base: r.top + r.height / 2 + 5 };
+        S.home = { mode: 'mark', x: r.left + r.width / 2, base: r.top + r.height / 2 + 5, r };
         m.style.visibility = 'hidden';
       } else {
         S.home = { mode: 'under', x: nr.left + 34, base: nr.bottom + 14, clip: nr.bottom };
@@ -238,6 +286,7 @@
     if (S.stink) unstink();
     S.knocked.forEach((k) => { k.anim.cancel(); clearTimeout(k.timer); });
     resetItems(); [...S.glitches].forEach(unglitch); S.act?.remove();
+    resetToys();
     if (S.hidden) restoreTab();
     S = null;
     window.__hkGameOn = false;
@@ -252,7 +301,7 @@
   function press(k) {
     S.idle = 0;
     if (k === 'jump' && !S.keys.jump) S.c.buffer = BUFFER;
-    if (k === 'down' && !S.keys.down) dropThrough();
+    if (k === 'down' && !S.keys.down) dropThrough(true);
     S.keys[k] = true;
   }
 
@@ -305,7 +354,8 @@
       readColors();
       const light = document.documentElement.dataset.theme === 'light';
       S.c.pose = light ? 'shield' : ''; S.c.poseT = 1.4;
-      say(light ? 'Light mode?? Really?' : 'Ahh. Much better.', 2.4, true);
+      S.pulls = (S.t - (S.pullT || -9) < 2.5 ? S.pulls || 0 : 0) + 1; S.pullT = S.t;
+      say(S.pulls >= 4 ? 'Disco mode. My eyes.' : light ? 'Light mode?? Really?' : 'Ahh. Much better.', 2.4, true);
     });
     const mb = $('#motion-btn');
     if (mb) on(mb, 'click', () => setTimeout(() => {
@@ -330,9 +380,10 @@
     on(document, 'click', (e) => { if (e.target.closest('[data-go]')) setTimeout(() => { if (S) { build(); S.c.ground = null; } }, 480); });
   }
 
-  function dropThrough() {
+  function dropThrough(key) {
     const c = S.c;
-    if (!c.ground || c.ground.kind === 'goal' || S.phase !== 'play') return;
+    if (!c.ground || c.ground.kind === 'goal' || S.phase !== 'play' || S.door) return;
+    if (key && c.ground.door && !S.doorHold) { S.doorHold = { p: c.ground, t: 0 }; return; } // tap ↓ drops, hold ↓ goes in
     c.ignore = c.ground; c.ignoreT = 0.25; c.ground = null; c.vy = 60;
   }
 
@@ -379,6 +430,15 @@
       if (S) S.knocked = S.knocked.filter((x) => x !== k);
     }, 6000);
     S.knocked.push(k);
+    if (p.el.matches('.chips li')) {
+      // the rest of the list goes down in reading order, the way HK is facing (wrapping rows too)
+      const sibs = [...p.el.parentElement.children], at = sibs.indexOf(p.el);
+      let order = dir > 0 ? sibs.slice(at + 1) : sibs.slice(0, at).reverse();
+      if (!order.length) order = dir > 0 ? sibs.slice(0, at).reverse() : sibs.slice(at + 1);
+      const row = order.map((el) => S.plats.find((q) => q.el === el && q.kind === 'chip' && !q.off)).filter(Boolean).slice(0, 14);
+      row.forEach((q, i) => topple(q, q.x1 > p.x1 ? 1 : q.x1 < p.x1 ? -1 : dir, 140 + i * 90));
+      if (row.length >= 2) { S.said.chip = 1; once('domino', 'Dominoes!', 1.8); }
+    }
     if (!S.said.chip) { S.said.chip = 1; say('Oops. It grows back.', 2.2); }
   }
 
@@ -413,9 +473,17 @@
 
   function land(p, v) {
     const c = S.c;
-    c.ground = p; c.y = p.y; c.vy = 0;
+    c.ground = p; c.y = p.y; c.vy = 0; c.air = AIR_JUMPS;
     c.squash = Math.min(0.5, v / 1700);
+    const pad = S.pads.find((d) => d.p === p && Math.abs(d.x - c.x) < 16);
+    if (pad && S.phase === 'play' && !S.keys.down) { launch(pad); return; }
     if (S.phase === 'airintro') beginPlay();
+    if (v > 300 && S.hero && c.x > S.hero.x1 && c.x < S.hero.x2 && c.y > S.hero.y1 && c.y < S.hero.y2) {
+      window.Scenes?.hk?.poke(c.x - S.hero.x1, c.y - S.hero.y1, Math.min(1.6, v / 700));
+      if (S.phase === 'play') once('ripple', 'Did you feel that?', 1.8);
+    }
+    if (v > 250 && S.heatEl && p.el && p.el.contains(S.heatEl)) flashHeat(c.x);
+    if (S.paint && v > 200) for (let i = 0; i < 7; i++) S.prints.push({ x: c.x + (i - 3) * 4 + (Math.random() - 0.5) * 6, y: p.y, r: 2 + Math.random() * 2.5, col: S.col.amber, life: 5 });
     if (p.kind === 'card' && v > 260 && p.el) dip(p.el, Math.min(6, v / 160));
     if (p.kind === 'btn' && p.el && !S.keys.down) {
       c.vy = -BOUNCE; c.ground = null; c.squash = 0.6;
@@ -427,6 +495,12 @@
     if (p.kind === 'goal' && S.phase === 'play') finish();
   }
 
+  function launch(pad) {
+    const c = S.c;
+    c.vy = -pad.v; c.vx = pad.vx; c.ground = null; c.padT = pad.v / G; c.squash = -0.4; pad.t = 0.3;
+    once('pad', 'Wheee!', 1.4);
+  }
+
   function beginPlay() {
     S.phase = 'play'; S.time = 0;
     document.body.appendChild(S.hud);
@@ -434,7 +508,7 @@
     S.hudBugs = S.hud.querySelector('.egg-bugs');
     if (S.act) document.body.appendChild(S.act);
     spawnBugs();
-    say(touchUI ? 'I\'m out! Left thumb runs, right thumb jumps.' : 'I\'m out! ← → run, Space jumps, ↓ drops.', 3.2);
+    say(touchUI ? 'I\'m out! Left thumb runs, right thumb jumps. Tap again in mid-air!' : 'I\'m out! ← → run, Space jumps (again in mid-air, twice), ↓ drops.', 3.6);
     if (S.bugs.length) say(touchUI ? 'Bugs in the code! Grab a chip or a button (tap grab) and fix them.' : 'Bugs in the code! Grab a chip or a button with E and fix them.', 3.8);
     say(S.items.length ? 'Bonus ◆ on every project. Production is at the very bottom.' : 'Production is at the very bottom.', 3.2);
     say(clockLine(), 3);
@@ -469,6 +543,7 @@
 
   function again() {
     S.end?.remove(); S.end = null;
+    resetToys();
     S.items.forEach((it) => (it.got = false)); S.got = 0; S.said = {};
     scrollTo({ top: 0, behavior: 'instant' });
     build();
@@ -501,7 +576,7 @@
     S.glitches.push(g);
     return g;
   }
-  function unglitch(g) { if (!g) return; g.el.style.color = g.prev; S.glitches = S.glitches.filter((x) => x !== g); }
+  function unglitch(g) { if (!g) return; g.el.style.color = g.prev; if (!g.el.getAttribute('style')) g.el.removeAttribute('style'); S.glitches = S.glitches.filter((x) => x !== g); }
 
   function spawnBugs() {
     [...S.glitches].forEach(unglitch);
@@ -574,7 +649,9 @@
       S.proj.push({ item: it, x, y, vx, vy, rot: 0, vr: c.face * 14, t: 0 });
       c.pose = 'throw'; c.poseT = 0.22;
     } else if (it) { if (!S.swing) S.swing = { t: 0, hits: new Set() }; }
-    else if (S.near) pickUp(S.near);
+    else if (S.near && S.near === c.ground) pickUp(S.near);
+    else if (touchUI && c.ground && c.ground.door) enterDoor(c.ground);
+    else { S.editKey = ''; updateEditT(); if (S.editT) doEdit(S.editT); else if (S.near) pickUp(S.near); }
   }
 
   function bugStep(dt, py, vyPre) {
@@ -651,7 +728,7 @@
       }
     }
     if (S.act) {
-      const l = S.held ? (S.held.kind === 'chip' ? 'throw' : 'swing') : S.near ? 'grab' : '';
+      const l = S.held ? (S.held.kind === 'chip' ? 'throw' : 'swing') : S.near && S.near === c.ground ? 'grab' : c.ground && c.ground.door ? 'enter' : S.editT ? (S.editT.kind === 'inflate' ? 'boost' : 'edit') : S.near ? 'grab' : '';
       if (S.act.dataset.l !== l) { S.act.dataset.l = l; if (l) S.act.textContent = l; S.act.classList.toggle('on', !!l); }
     }
   }
@@ -739,13 +816,376 @@
       ctx.save(); ctx.translate(gx, gy); ctx.rotate(ang); drawPill(ctx, (c.face * it.w) / 2, 0, it, 0); ctx.restore();
     }
     // desktop hint: the key that picks this up
-    if (S.near && !touchUI && S.phase === 'play') {
-      const p = S.near, x = (p.x1 + p.x2) / 2 - ox, y = p.y - oy - 14 + Math.sin(S.t * 5) * 1.5;
+    const editHint = !S.held && !(S.near && S.near === c.ground) && S.editT && S.editT.kind !== 'bug' && S.stillT > 0.35;
+    if (!touchUI && S.phase === 'play' && (S.near || editHint)) {
+      const p = S.near;
+      const x = editHint ? c.x - ox + 20 * c.sc : (p.x1 + p.x2) / 2 - ox, y = (editHint ? c.y - (c.L + BODY) * c.sc - 4 : p.y - 14) - oy + Math.sin(S.t * 5) * 1.5;
       ctx.save(); ctx.strokeStyle = col.amber; ctx.fillStyle = col.bg2; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.roundRect(x - 8, y - 8, 16, 16, 4); ctx.fill(); ctx.stroke();
       ctx.fillStyle = col.amber; ctx.font = '600 10px "Geist Mono", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('E', x, y + 0.5);
       ctx.restore();
     }
+  }
+
+  // ---- toys: the page is a playground. Every change here is temporary and undone by resetToys() ----
+
+  // HK rewrites whatever he stands on. Like the glitches, the element's own text only turns
+  // transparent (nothing reflows) and the new copy is drawn on the canvas in the same font.
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").trim();
+  function textLeaf(el) {
+    if ([...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) return el;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.data.trim() ? 1 : 3) });
+    const n = w.nextNode();
+    return n ? n.parentElement : null;
+  }
+  function findEdit() {
+    const c = S.c, p = c.ground;
+    if (!p || !p.el || p.off || p.kind === 'btn' || p.kind === 'goal' || p.el.matches('.chips li')) return null;
+    if (p.el.matches('.facts li')) {
+      const b = p.el.querySelector('b');
+      if (b && /\d/.test(b.textContent)) return { el: p.el, kind: 'inflate' };
+    }
+    const hit = document.elementFromPoint(clamp(c.x - scrollX, 1, innerWidth - 1), clamp(p.y - scrollY + 6, 1, innerHeight - 1));
+    let base = hit && hit !== p.el && p.el.contains(hit) ? hit : p.el;
+    if (base === p.el && p.kind !== 'text') base = p.el.querySelector('h3, h4, b, strong, p') || p.el;
+    const el = textLeaf(base);
+    if (!el || el.closest('.egg-ui, .nav, .btn, button') || !norm(el.textContent) || norm(el.textContent).length > 320) return null;
+    if (S.glitches.some((g) => g.el === el || g.el.contains(el) || el.contains(g.el))) return { el, kind: 'bug' };
+    if (S.stink && el.contains(S.stink.em)) return null;
+    return { el, kind: 'text' };
+  }
+  function updateEditT() {
+    const c = S.c, key = c.ground ? S.plats.indexOf(c.ground) + ':' + Math.round(c.x / 12) + ':' + S.edits.size : '';
+    if (key === S.editKey) return;
+    S.editKey = key;
+    S.editT = key && S.phase === 'play' ? findEdit() : null;
+  }
+
+  function fontOf(e, k) { return `${e.fs.style} ${e.fs.weight} ${e.fs.size * k}px ${e.fs.family}`; }
+  function makeEdit(el) {
+    const cs = getComputedStyle(el);
+    const e = { el, saved: [], lines: [], text: '', t0: S.t, k: 1, color: cs.color, inline: cs.display.startsWith('inline'),
+      fs: { style: cs.fontStyle, weight: cs.fontWeight, size: parseFloat(cs.fontSize), family: cs.fontFamily, ls: parseFloat(cs.letterSpacing) || 0, lh: parseFloat(cs.lineHeight) } };
+    for (const x of [el, ...el.querySelectorAll('*')]) { e.saved.push([x, x.style.color]); x.style.color = 'transparent'; }
+    S.edits.set(el, e);
+    return e;
+  }
+  function dropEdit(e) {
+    e.saved.forEach(([x, col]) => { x.style.color = col; if (!x.getAttribute('style')) x.removeAttribute('style'); });
+    S.edits.delete(e.el); S.editKey = '';
+  }
+  function layoutEdit(e) {
+    const ctx = S.ctx, ls = lineRects(e.el);
+    if (!ls.length) { e.lines = []; return; }
+    let blk = e.el;
+    while (blk.parentElement && getComputedStyle(blk).display.startsWith('inline')) blk = blk.parentElement;
+    const bcs = getComputedStyle(blk), br = blk.getBoundingClientRect();
+    const L = br.left + parseFloat(bcs.paddingLeft), R = br.right - parseFloat(bcs.paddingRight);
+    const center = bcs.textAlign === 'center' && !e.inline;
+    const one = e.inline && ls.length === 1; // a word inside a sentence: stay on its line, shrink to fit
+    const maxRows = one ? 1 : Math.max(ls.length, 1);
+    const lh = ls.length > 1 ? ls[1].top - ls[0].top : e.fs.lh || e.fs.size * 1.2;
+    const avail = (i) => (one ? Math.max(40, (ls[0].right - ls[0].left) * 1.2) : center || i ? R - L : R - ls[0].left);
+    let k = 1, rows = [];
+    for (;;) {
+      ctx.font = fontOf(e, k); if ('letterSpacing' in ctx) ctx.letterSpacing = e.fs.ls * k + 'px';
+      rows = []; let line = '';
+      for (const wd of e.text.split(' ')) {
+        const t = line ? line + ' ' + wd : wd;
+        if (line && ctx.measureText(t).width > avail(rows.length)) { rows.push(line); line = wd; } else line = t;
+      }
+      rows.push(line);
+      const wide = one && ctx.measureText(rows[0]).width > avail(0);
+      if ((rows.length <= maxRows && !wide) || k < 0.55) break;
+      k *= 0.9;
+    }
+    const asc = ctx.measureText('Hg').fontBoundingBoxAscent || e.fs.size * k * 0.8;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    e.k = k; e.center = center;
+    e.lines = rows.map((t, i) => ({ t, x: (center ? (L + R) / 2 : i ? L : ls[0].left) + scrollX, base: ls[0].top + scrollY + asc + i * lh * k }));
+  }
+
+  function generic(orig) {
+    const out = [];
+    const hk = orig.replace(/\bI'm\b/g, 'HK is').replace(/\bI've\b/g, 'HK has').replace(/\bI\b/g, 'HK').replace(/\bmy\b/g, "HK's").replace(/\bMy\b/g, "HK's").replace(/\bme\b/g, 'HK').replace(/Hari Krishna|Hari/g, 'HK');
+    if (hk !== orig) out.push({ t: hk, say: 'Fixed the credits.' });
+    let lo = [];
+    for (let i = 0; lo.join(' ').length < orig.length - 3; i++) lo.push(LOREM[i % LOREM.length]);
+    lo = lo.join(' ') || 'lorem';
+    out.push({ t: lo.charAt(0).toUpperCase() + lo.slice(1) + (/[.!?]$/.test(orig) ? '.' : ''), say: 'Lorem ipsum. Way more professional.' });
+    out.push({ t: orig.replace(/[^\s]+/g, (w) => '█'.repeat(Math.min(w.length, 9))), say: 'Classified. Hari can neither confirm nor deny.' });
+    out.push({ t: [...orig].reverse().join(''), say: '?siht daer uoy naC' });
+    if (orig.toUpperCase() !== orig) out.push({ t: orig.toUpperCase(), say: 'NOW IT\'S IMPORTANT.' });
+    return out;
+  }
+  function rewrite(el) {
+    if (S.edits.get(el)?.live) { say('Hang on, still counting.', 1.4, true); return; }
+    let cy = S.cyc.get(el);
+    if (!cy) {
+      const orig = norm(el.textContent), mine = REWRITES[orig];
+      const opts = mine ? mine.map((t, i) => ({ t, say: EDIT_LINES[(S.editN + i) % EDIT_LINES.length] })) : generic(orig);
+      S.cyc.set(el, (cy = { opts, i: 0 }));
+    }
+    const c = S.c;
+    c.pose = 'point'; c.poseT = 0.3;
+    for (let i = 0; i < 7; i++) S.parts.push({ x: c.x + (Math.random() - 0.5) * 30, y: c.y - 4, vx: (Math.random() - 0.5) * 90, vy: -80 - Math.random() * 120, life: 0.45 });
+    if (cy.i >= cy.opts.length) {
+      cy.i = 0;
+      const e = S.edits.get(el); if (e) dropEdit(e);
+      say('Fine. Put it back how he had it.', 2, true);
+      return;
+    }
+    const o = cy.opts[cy.i++];
+    const e = S.edits.get(el) || makeEdit(el);
+    e.text = o.t; e.t0 = S.t; layoutEdit(e);
+    S.editN++; S.editKey = '';
+    say(o.say, 2.2, true);
+    if (S.editN === 3) say('Every bit of text on this page is mine now.', 2.4);
+  }
+  // a stat line (li) whose number (b) spins up; the whole line is redrawn so the label makes room
+  function inflate(li) {
+    if (S.edits.get(li)) { say('Hang on, still counting.', 1.4, true); return; }
+    const b = li.querySelector('b'), orig = b.textContent.trim(), m = orig.match(/\d+(?:\.\d+)?/);
+    const n = parseFloat(m[0]), top = /top/i.test(orig) && /%/.test(orig), to = top ? 0.01 : Math.max(1000, n * 1000);
+    const bs = getComputedStyle(b), bfont = `${bs.fontStyle} ${bs.fontWeight} ${bs.fontSize} ${bs.fontFamily}`, bcolor = bs.color; // read before the text is hidden
+    const pre = norm([...li.childNodes].slice(0, [...li.childNodes].indexOf(b)).map((x) => x.textContent).join(''));
+    const post = [...li.childNodes].slice([...li.childNodes].indexOf(b) + 1).map((x) => x.textContent).join('').replace(/\s+/g, ' ');
+    const e = makeEdit(li);
+    e.text = norm(li.textContent); layoutEdit(e);
+    e.bfont = bfont; e.bcolor = bcolor; e.pre = pre ? pre + ' ' : ''; e.post = post;
+    e.live = (u) => {
+      const k = u < 0.9 ? 1 - Math.pow(1 - u / 0.9, 3) : u < 2.7 ? 1 : Math.max(0, 1 - (u - 2.7) / 0.6);
+      const v = n + (to - n) * k;
+      return orig.replace(m[0], top ? (v < 1 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : String(Math.round(v))) : Math.round(v).toLocaleString('en-US'));
+    };
+    S.c.pose = 'point'; S.c.poseT = 0.3;
+    say(top ? 'Top 0.01%. I double-checked.' : INFLATE_LINES[S.editN++ % INFLATE_LINES.length], 2.4, true);
+  }
+  function doEdit(t) {
+    if (t.kind === 'bug') say('Squash the bug first. Then we talk copy.', 2, true);
+    else if (t.kind === 'inflate') inflate(t.el);
+    else rewrite(t.el);
+  }
+
+  function drawEdits(ctx, ox, oy, h) {
+    const col = S.col;
+    for (const e of S.edits.values()) {
+      if (!e.lines.length) continue;
+      ctx.font = fontOf(e, e.k); ctx.textBaseline = 'alphabetic';
+      if ('letterSpacing' in ctx) ctx.letterSpacing = e.fs.ls * e.k + 'px';
+      if (e.live) {
+        const l = e.lines[0], y = l.base - oy, num = e.live(S.t - e.t0);
+        let x = l.x - ox;
+        ctx.textAlign = 'left'; ctx.fillStyle = e.color;
+        if (e.pre) { ctx.fillText(e.pre, x, y); x += ctx.measureText(e.pre).width; }
+        ctx.font = e.bfont; ctx.fillStyle = e.bcolor; ctx.fillText(num, x, y); x += ctx.measureText(num).width;
+        ctx.font = fontOf(e, 1); ctx.fillStyle = e.color; ctx.fillText(e.post, x, y);
+        continue;
+      }
+      // typed in, like someone is editing the page live
+      let left = Math.floor((S.t - e.t0) * 70);
+      ctx.fillStyle = e.color; ctx.textAlign = e.center ? 'center' : 'left';
+      for (const l of e.lines) {
+        if (left <= 0) break;
+        const y = l.base - oy;
+        const t = left >= l.t.length ? l.t : l.t.slice(0, left);
+        left -= l.t.length + 1;
+        if (y < -80 || y > h + 80) continue;
+        ctx.fillText(t, l.x - ox, y);
+        if (left < 0 && !e.center) { ctx.fillStyle = col.amber; ctx.fillRect(l.x - ox + ctx.measureText(t).width + 2, y - e.fs.size * e.k * 0.75, 2, e.fs.size * e.k * 0.85); ctx.fillStyle = e.color; }
+      }
+    }
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  }
+
+  // paint: grab the blob on the language bar and the site's colours run while it's wet
+  const hsl2rgb = (h, s, l) => {
+    s /= 100; l /= 100;
+    const f = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
+    return [f(0), f(8), f(4)];
+  };
+  const VARS = ['--amber', '--cyan', '--mint', '--violet'];
+  function startPaint() {
+    S.paint = { t: 0, dur: 9, last: -1 };
+    say('Wet paint! Everything is my colour now.', 2.6, true);
+  }
+  function paintFrame() {
+    const p = S.paint; if (!p || S.t - p.last < 1 / 30) return;
+    p.last = S.t;
+    const light = document.documentElement.dataset.theme === 'light', L = light ? 38 : 66, hue = (S.t * 80) % 360;
+    const rgb = [0, 130, 220, 290].map((o) => hsl2rgb((hue + o) % 360, 88, L));
+    const hex = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+    const root = document.documentElement.style;
+    VARS.forEach((v, i) => root.setProperty(v, hex(rgb[i])));
+    S.col.amber = hex(rgb[0]);
+    window.Scenes?.hk?.tint({ amber: rgb[0], cyan: rgb[1], mint: rgb[2], violet: rgb[3] });
+  }
+  function endPaint(quiet) {
+    if (!S.paint) return;
+    S.paint = null; S.paintCD = 6;
+    VARS.forEach((v) => document.documentElement.style.removeProperty(v));
+    if (!document.documentElement.getAttribute('style')) document.documentElement.removeAttribute('style');
+    window.Scenes?.hk?.tint(null);
+    readColors();
+    if (!quiet) say('Paint dried. Back to amber.', 2.2);
+  }
+
+  // card doors
+  function enterDoor(p) {
+    const repo = p.el.matches('.repo');
+    const others = S.plats.filter((q) => q.door && q !== p && !q.off && q.el.matches('.repo') === repo);
+    if (!others.length) { say('Locked. It\'s the only door.', 1.8, true); return; }
+    const far = others.filter((q) => Math.hypot(q.x1 - p.x1, q.y - p.y) > 150);
+    const pool = far.length ? far : others, to = pool[Math.floor(Math.random() * pool.length)];
+    S.door = { t: 0, from: p, to, moved: false };
+    S.c.vx = 0; dip(p.el, 6);
+  }
+  function doorStep(dt) {
+    const d = S.door, c = S.c;
+    d.t += dt;
+    if (d.t < 0.28) c.vis = 1 - d.t / 0.28;
+    else if (!d.moved) {
+      d.moved = true;
+      c.x = clamp(c.x - d.from.x1 + d.to.x1, d.to.x1 + 14, d.to.x2 - 14); c.y = d.to.y; c.ground = d.to; c.vis = 0;
+      dip(d.to.el, 6);
+    } else if (d.t < 0.62) c.vis = Math.min(1, (d.t - 0.28) / 0.25);
+    else {
+      S.door = null; c.vis = 1; c.vy = -430; c.ground = null; c.squash = -0.3;
+      say(DOOR_LINES[Math.floor(Math.random() * DOOR_LINES.length)], 2, true);
+    }
+  }
+
+  // chips fall like dominoes when one is knocked
+  function topple(q, dir, delay) {
+    const o = dir > 0 ? '100% 100%' : '0% 100%';
+    S.anims.push(q.el.animate([
+      { transform: 'rotate(0deg)', transformOrigin: o },
+      { transform: `rotate(${dir * 72}deg)`, transformOrigin: o, offset: 0.12 },
+      { transform: `rotate(${dir * 72}deg)`, transformOrigin: o, offset: 0.78 },
+      { transform: `rotate(${-dir * 6}deg)`, transformOrigin: o, offset: 0.9 },
+      { transform: 'rotate(0deg)', transformOrigin: o },
+    ], { duration: 2800, delay, easing: 'ease-in-out' }));
+    S.timers.push(setTimeout(() => (q.off = true), delay + 120));
+    S.timers.push(setTimeout(() => (q.off = false), delay + 2600));
+  }
+
+  // the heatmap lights up in a wave from where HK lands
+  function flashHeat(x) {
+    const cells = S.heatEl ? [...S.heatEl.children] : [];
+    let n = 0;
+    for (const cell of cells) {
+      if (cell.style.visibility === 'hidden') continue;
+      const r = cell.getBoundingClientRect(), d = Math.abs(r.left + r.width / 2 + scrollX - x);
+      if (d > 320) continue;
+      n++;
+      S.anims.push(cell.animate([{ backgroundColor: S.col.amber, transform: 'scale(1.6)', offset: 0 }], { duration: 650, delay: d * 1.6, easing: 'ease-out' }));
+    }
+    if (n) once('heat', 'Look, I\'m contributing!', 2);
+  }
+
+  // the nav: tabs are a ceiling to bonk, the theme toggle grows a light-switch cord, the logo leaves a seat
+  function navUp() { return S.nav && !S.nav.classList.contains('hide'); }
+  function measureNav() {
+    const r = (el) => el && el.getBoundingClientRect();
+    S.navR = { tabs: [...document.querySelectorAll('#tabs a')].map((el) => ({ el, r: r(el) })), theme: r($('#theme-btn')) };
+  }
+  function bonkTab(t) {
+    const el = t.el, n = (S.bonks.get(el) || 0) + 1;
+    S.bonks.set(el, n);
+    S.anims.push(el.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(16deg)' }, { transform: 'rotate(-10deg)' }, { transform: 'rotate(5deg)' }, { transform: 'rotate(0)' }], { duration: 800, easing: 'ease-out', composite: 'add' }));
+    if (el.classList.contains('on')) say('Ow. We\'re already here.', 1.8, true);
+    else if (n >= 2) { S.bonks.set(el, 0); say('Fine, I\'ll go.', 1.8, true); el.click(); }
+    else say('Ow. Low ceiling. Again and I\'m going in.', 2.2, true);
+  }
+  function cordPos() {
+    const t = S.navR && S.navR.theme; if (!t || !t.width) return null;
+    const cd = S.cord, len = 34 + cd.pull * 14;
+    const x0 = t.left + t.width / 2, y0 = t.bottom;
+    return { x0, y0, x: x0 + Math.sin(cd.a) * len, y: y0 + Math.cos(cd.a) * len };
+  }
+  function navStep(dt) {
+    const cd = S.cord;
+    cd.va += (-cd.a * 40 - cd.va * 2.5) * dt; cd.a += cd.va * dt;
+    cd.pull = Math.max(0, cd.pull - dt * 3); cd.cd -= dt;
+    if (S.phase !== 'play' || !navUp()) return;
+    if ((S.navT -= dt) <= 0) { S.navT = 0.5; measureNav(); }
+    const c = S.c, b = cordPos();
+    if (b) {
+      const bx = b.x + scrollX, by = b.y + scrollY;
+      if (Math.abs(bx - c.x) < 9 * c.sc + 6 && by > c.y - (c.L + BODY) * c.sc - 6 && by < c.y + 4) {
+        cd.va += (c.vx / 120 || c.face) * 0.6;
+        if (cd.cd <= 0) { cd.cd = 1; cd.pull = 1; window.__toggleTheme?.(); }
+      }
+    }
+    if (S.home && S.home.mode === 'mark') {
+      const r = S.home.r;
+      if (Math.hypot(r.left + r.width / 2 + scrollX - c.x, r.top + r.height / 2 + scrollY - (c.y - 12)) < 50) once('seat', 'My parking spot. Nobody take it.', 2.2);
+    }
+  }
+  function drawNav(ctx) {
+    if ((S.phase !== 'play' && S.phase !== 'finish') || !navUp()) return;
+    const col = S.col;
+    if (S.home && S.home.mode === 'mark') {
+      const r = S.home.r;
+      ctx.save(); ctx.globalAlpha = 0.6; ctx.strokeStyle = col.amber; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.roundRect(r.left - 3, r.top - 1, r.width + 6, r.height + 2, 6); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = col.amber; ctx.font = '500 9px "Geist Mono", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('brb', r.left + r.width / 2, r.top + r.height / 2 + 0.5); ctx.restore();
+    }
+    const b = cordPos();
+    if (b) {
+      ctx.save(); ctx.strokeStyle = col.muted; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(b.x0, b.y0); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.fillStyle = col.amber; ctx.beginPath(); ctx.ellipse(b.x, b.y + 3, 3.4, 5, S.cord.a, 0, 6.28); ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function resetToys() {
+    S.anims.forEach((a) => a.cancel()); S.anims = [];
+    S.timers.forEach(clearTimeout); S.timers = [];
+    for (const p of S.plats) if (p.kind === 'chip' && p.off && !S.knocked.some((k) => k.el === p.el) && p.el && p.el.style.visibility !== 'hidden') p.off = false;
+    [...S.edits.values()].forEach(dropEdit); S.cyc = new WeakMap();
+    endPaint(true); S.paintCD = 0;
+    S.sel = []; S.prints = []; S.door = null; S.c.vis = 1; S.bonks.clear();
+  }
+
+  function toyStep(dt) {
+    const c = S.c;
+    if (S.doorHold) {
+      const d = S.doorHold;
+      if (c.ground !== d.p || S.door) S.doorHold = null;
+      else if (S.keys.down) { if ((d.t += dt) > 0.32) { S.doorHold = null; enterDoor(d.p); } }
+      else { S.doorHold = null; dropThrough(); }
+    }
+    // live edits that finished counting go away
+    for (const e of [...S.edits.values()]) if (e.live && S.t - e.t0 > 3.3) dropEdit(e);
+    // running along text selects it
+    if (c.ground && c.ground.kind === 'text' && Math.abs(c.vx) > 150) {
+      let s = S.sel.find((q) => q.p === c.ground && q.live > 0);
+      if (!s) S.sel.push((s = { p: c.ground, x1: c.x, x2: c.x, life: 1.6, live: 0 }));
+      s.x1 = Math.max(c.ground.x1, Math.min(s.x1, c.x - 6)); s.x2 = Math.min(c.ground.x2, Math.max(s.x2, c.x + 6));
+      s.life = 1.6; s.live = 0.15;
+      if (s.x2 - s.x1 > 160) once('sel', touchUI ? 'Select all, but with feet.' : 'Ctrl+A, but with feet.', 2);
+    }
+    for (const q of S.sel) if ((q.live -= dt) <= 0) q.life -= dt;
+    S.sel = S.sel.filter((q) => q.life > 0);
+    // paint
+    S.paintCD -= dt;
+    const sp = S.paintSpot;
+    if (sp && !S.paint && S.paintCD <= 0 && S.phase === 'play' && Math.hypot(sp.x - c.x, sp.y - (c.y - (c.L + 6) * c.sc)) < 24) startPaint();
+    if (S.paint && (S.paint.t += dt) > S.paint.dur) endPaint();
+    if (S.paint && c.ground && Math.abs(c.vx) > 20 && Math.abs(c.walk - (S.paint.w || 0)) > 1.4) {
+      S.paint.w = c.walk;
+      S.prints.push({ x: c.x - c.face * 3, y: c.ground.y, r: 2.4, col: S.col.amber, life: 5 });
+    }
+    S.prints = S.prints.filter((p) => (p.life -= dt) > 0);
+    if (S.prints.length > 260) S.prints.splice(0, S.prints.length - 260);
+    // what E would edit here, and a nudge the first time HK stands still on some text
+    updateEditT();
+    S.stillT = c.ground && Math.abs(c.vx) < 20 && S.editT ? S.stillT + dt : 0;
+    if (S.stillT > 1.2 && S.editT.kind !== 'bug') once('edithint', touchUI ? 'Psst. Tap edit and I\'ll rewrite whatever I\'m standing on.' : 'Psst. Press E and I\'ll rewrite whatever I\'m standing on.', 3.2);
+    if (c.ground && c.ground.door && S.phase === 'play') once('door', touchUI ? 'This card is a door. Tap enter to go in.' : 'This card is a door. Hold ↓ to go in.', 2.6);
   }
 
   // ---- simulation -----------------------------------------------------------------------------
@@ -762,21 +1202,31 @@
     c.sc = Math.min(SC, c.sc + dt * 2.6);
     if (c.frozen) return;
     if (S.phase === 'play') { S.time += dt; S.idle += dt; }
+    if (S.door) { doorStep(dt); return; }
+    navStep(dt);
     if (S.idle > 9 && S.phase === 'play' && c.ground) { S.idle = -20; say(touchUI ? 'Hello? Slide your left thumb.' : 'Hello? Arrow keys.', 2.4); }
 
     // run
     const control = S.phase === 'play' && S.hurtT < 0.55;
     const dir = control ? (S.touchDir || (S.keys.right ? 1 : 0) - (S.keys.left ? 1 : 0)) : 0;
     const a = (c.ground ? ACC_G : ACC_A) * dt;
-    c.vx += clamp(dir * RUN - c.vx, -a, a);
+    if (!(c.padT > 0 && !dir)) c.vx += clamp(dir * RUN - c.vx, -a, a); // a pad's sideways drift holds unless you steer
     if (dir) c.face = dir;
 
     // jump: coyote time and a buffered press make it forgiving
     c.coyote = c.ground ? COYOTE : c.coyote - dt;
     c.buffer -= dt;
+    if (c.ground) c.air = AIR_JUMPS;
     if (control && c.buffer > 0 && c.coyote > 0) { c.vy = -JUMP; c.ground = null; c.coyote = 0; c.buffer = 0; c.squash = -0.25; }
+    else if (control && c.buffer > 0 && !c.ground && c.air > 0) {
+      c.air--; c.vy = -AIR_JUMP; c.buffer = 0; c.squash = -0.3; c.spin = 1;
+      for (let i = 0; i < 6; i++) S.parts.push({ x: c.x + (i - 2.5) * 3, y: c.y, vx: (i - 2.5) * 40, vy: 60 + Math.random() * 40, life: 0.35 });
+      if (!S.said.air) { S.said.air = 1; if (c.air === 0) say('Triple jump. I\'ve been practising.', 2); }
+    }
+    if (c.spin > 0) c.spin = Math.max(0, c.spin - dt / 0.34);
+    if (c.padT > 0 && (c.padT -= dt) <= 0 && !dir) c.vx = 0; // at the top of a pad launch: drop straight onto the ledge
     if (c.ignoreT > 0 && (c.ignoreT -= dt) <= 0) c.ignore = null;
-    if (!c.ground) c.vy = Math.min(MAXFALL, c.vy + G * (c.vy < 0 && !S.keys.jump && S.phase !== 'airintro' ? 2.3 : 1) * dt);
+    if (!c.ground) c.vy = Math.min(MAXFALL, c.vy + G * (c.vy < 0 && !S.keys.jump && S.phase !== 'airintro' && c.padT <= 0 ? 2.3 : 1) * dt);
 
     const px = c.x, py = c.y;
     c.x += c.vx * dt; c.y += c.vy * dt;
@@ -787,7 +1237,11 @@
     if (c.ground) {
       const g = c.ground;
       if (g.off || c.x < g.x1 - HW || c.x > g.x2 + HW) c.ground = null; // walked off the edge
-      else c.y = g.y;
+      else {
+        c.y = g.y;
+        const pad = S.phase === 'play' && !S.keys.down && S.pads.find((d) => d.p === g && Math.abs(d.x - c.x) < 10);
+        if (pad) launch(pad);
+      }
     } else if (c.vy >= 0) {
       let best = null;
       for (const p of S.plats) {
@@ -799,14 +1253,19 @@
       // moving up: heads knock chips loose and the headline's h out of "think"
       const head = c.y - (c.L + BODY) * c.sc, phead = py - (c.L + BODY) * c.sc;
       for (const p of S.plats) {
-        if (p.kind !== 'chip' || p.off || !p.el) continue;
+        if (p.kind !== 'chip' || p.off || !p.el || c.padT > 0) continue; // a pad launch flies past chips
         if (phead >= p.y2 && head < p.y2 && c.x > p.x1 && c.x < p.x2) { knock(p); c.vy = 80; break; }
+      }
+      if (S.phase === 'play' && navUp() && S.navR) for (const t of S.navR.tabs) {
+        const by = t.r.bottom + scrollY;
+        if (phead >= by && head < by && c.x > t.r.left + scrollX && c.x < t.r.right + scrollX) { bonkTab(t); c.vy = 120; break; }
       }
       const th = S.think;
       if (th && phead >= th.y2 && head < th.y2 && c.x > th.x1 - 4 && c.x < th.x2 + 4) stinkify();
     }
 
     for (const it of S.items) if (!it.got && Math.hypot(it.x - c.x, it.y - (c.y - (c.L + 6) * c.sc)) < 22) collect(it);
+    toyStep(dt);
     bugStep(dt, py, vyPre);
 
     if (c.ground && Math.abs(c.vx) > 20) c.walk += Math.abs(c.vx) * dt * 0.085;
@@ -881,6 +1340,7 @@
     while (S && S.acc >= STEP) { step(STEP); if (S) S.acc -= STEP; }
     if (!S) return;
     camera(dt);
+    paintFrame();
     draw();
     if (S.hudTime) { S.hudTime.textContent = fmt(S.time); S.hudGot.textContent = S.items.length ? `◆ ${S.got}/${S.items.length}` : ''; if (S.hudBugs) S.hudBugs.textContent = S.bugs.length ? `bugs ${S.fixed}/${S.bugs.length}` : ''; }
     S.raf = requestAnimationFrame(tick);
@@ -913,7 +1373,40 @@
       ctx.font = g.font; ctx.fillStyle = col.amber; ctx.textAlign = 'center'; ctx.fillText(g.ch, 0, 0); ctx.restore();
     }
 
+    for (const q of S.sel) {
+      const y = q.p.lt - oy; if (y < -60 || y > h + 60) continue;
+      ctx.globalAlpha = 0.3 * Math.min(1, q.life / 0.6); ctx.fillStyle = col.amber;
+      ctx.fillRect(q.x1 - ox, y, q.x2 - q.x1, q.p.y2 - q.p.lt);
+    }
+    for (const p of S.prints) { ctx.globalAlpha = Math.min(1, p.life / 1.5) * 0.85; ctx.fillStyle = p.col; ctx.beginPath(); ctx.ellipse(p.x - ox, p.y - oy - 1, p.r, p.r * 0.55, 0, 0, 6.28); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    drawEdits(ctx, ox, oy, h);
+    if (S.paintSpot && !S.paint && S.paintCD <= 0 && S.phase === 'play') {
+      const x = S.paintSpot.x - ox, y = S.paintSpot.y - oy + Math.sin(S.t * 3) * 2;
+      if (y > -20 && y < h + 20) {
+        ctx.save(); ctx.translate(x, y);
+        const g = ctx.createLinearGradient(-6, -8, 6, 8);
+        for (let i = 0; i < 4; i++) g.addColorStop(i / 3, `hsl(${(S.t * 120 + i * 90) % 360} 85% 62%)`);
+        ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(0, -10); ctx.bezierCurveTo(7, -2, 7, 7, 0, 7); ctx.bezierCurveTo(-7, 7, -7, -2, 0, -10); ctx.fill();
+        ctx.restore();
+      }
+    }
+    drawNav(ctx);
     if (S.stink) { const k = S.stink; ctx.font = k.font; ctx.fillStyle = k.color; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText('st', k.x - ox, k.base - oy); }
+    if (S.phase === 'play' || S.phase === 'finish') for (const d of S.pads) {
+      const x = d.x - ox, y = d.p.y - oy;
+      if (y < -30 || y > h + 30) continue;
+      d.t = Math.max(0, d.t - 1 / 60);
+      const k = d.t > 0 ? 1.8 : 1 + Math.sin(S.t * 4 + d.x) * 0.06; // springs stretch when used, breathe otherwise
+      ctx.save(); ctx.strokeStyle = col.amber; ctx.fillStyle = col.amber; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x - 7, y);
+      for (let i = 1; i <= 4; i++) ctx.lineTo(x + (i % 2 ? 7 : -7), y - i * 2.2 * k);
+      ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x - 10, y - 4 * 2.2 * k - 3, 20, 3, 1.5); ctx.fill();
+      ctx.globalAlpha = 0.5 + 0.3 * Math.sin(S.t * 5 + d.x); ctx.font = '600 9px "Geist Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('▲', x, y - 4 * 2.2 * k - 7);
+      ctx.restore();
+    }
     drawBugs(ctx, ox, oy, w, h);
     drawHK(ctx, S.c.x - ox, S.c.y - oy);
     drawItems(ctx, ox, oy);
@@ -929,7 +1422,9 @@
     }
     if (c.tremble) x += (Math.random() - 0.5) * 1.8;
     ctx.translate(x, y);
-    const sq = c.squash; ctx.scale(c.sc * (1 + sq * 0.35), c.sc * (1 - sq * 0.35));
+    if (c.vis < 1) { if (c.vis <= 0.02) { ctx.restore(); return; } ctx.globalAlpha = c.vis; }
+    const sq = c.squash, vs = 0.4 + 0.6 * c.vis; ctx.scale(c.sc * vs * (1 + sq * 0.35), c.sc * vs * (1 - sq * 0.35));
+    if (c.spin > 0) { const my = -(c.L + BODY / 2); ctx.translate(0, my); ctx.rotate((1 - c.spin) * Math.PI * 2 * c.face); ctx.translate(0, -my); }
     ctx.font = FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     const tw = ctx.measureText('HK').width + 1;
     const L = c.L, k = L / LEG, hipY = -L, top = hipY - BODY, shY = hipY - 6;

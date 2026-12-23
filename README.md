@@ -7,6 +7,7 @@ A static site with no framework and no build step. It has an interactive 3D hero
 | File | What it is |
 |---|---|
 | `index.html`, `styles.css` | Page structure and design |
+| `fonts/` | Geist, Geist Mono and Instrument Serif italic (latin), self-hosted and preloaded |
 | `scene.js` | 3D engine: hero terrain and the six project scenes |
 | `app.js` | Renders everything from the two data files |
 | `data/profile.json` | **Your content.** Edit this to change text, projects, stats and experience |
@@ -56,6 +57,14 @@ The footer has a **Pause motion** button. It stops the canvas scenes on their cu
 ## Light and dark mode
 
 The site follows the visitor's local clock: light from 6:00 to 18:00, dark otherwise. It flips live at those times. The sun/moon button in the nav switches it manually and remembers the choice. The green dot on the button means it's on auto. Picking the mode the clock would choose anyway puts it back on auto. To change the hours, edit `byClock()` in the script at the top of `index.html`.
+
+## Load performance
+
+- Fonts come from `fonts/` on the same origin, preloaded in `<head>` and cached for a year (`vercel.json`). There is no Google Fonts request.
+- `data/profile.json` and `data/github.json` are preloaded, so `app.js` usually finds them already downloaded. Keep its `fetch()` calls free of `cache` options, or they stop matching the preload.
+- The live GitHub events top-up runs after the page renders. It never delays first paint.
+- Scenes draw nothing until they come near the viewport. They take their size from a ResizeObserver, never from `getBoundingClientRect()`, so mounting them causes no extra layouts.
+- The hero batches its dots by colour, so each frame makes about 100 fills instead of one per point.
 
 ## Run locally
 

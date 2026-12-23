@@ -14,11 +14,13 @@
   const LIGHT = { amber: [156, 89, 0], cyan: [8, 120, 145], mint: [16, 130, 80], coral: [210, 64, 40], ink: [22, 23, 26], violet: [100, 72, 205] };
   const C = { ...DARK };
   let light = false, boost = 1;
+  // TINT: colours the easter egg (game.js) paints over the palette for a while; RIP: a ripple it sends through the hero
+  let TINT = null, tintN = 0, tintSeen = 0, RIP = null;
   function syncTheme() {
     const isLight = document.documentElement.dataset.theme === 'light';
-    if (isLight === light && C.amber === (isLight ? LIGHT : DARK).amber) return;
-    light = isLight; boost = light ? 1.35 : 1;
-    Object.assign(C, light ? LIGHT : DARK);
+    if (isLight === light && tintN === tintSeen) return;
+    light = isLight; boost = light ? 1.35 : 1; tintSeen = tintN;
+    Object.assign(C, light ? LIGHT : DARK, TINT);
   }
   const statusDot = (ctx, x, y, col, filled) => { ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 6.28); if (filled) { ctx.fillStyle = col; ctx.fill(); } else { ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.stroke(); } };
   const blend = () => (light ? 'source-over' : 'lighter');
@@ -170,6 +172,17 @@
           SL[n] = Math.abs(ex) * kx + Math.abs(ez) * kz;
         }
       }
+      if (RIP) {
+        const age = (performance.now() - RIP.t0) / 1000;
+        if (age > 1.6) RIP = null;
+        else {
+          const R = age * 520, amp = 20 * RIP.k * (1 - age / 1.6);
+          for (let n = 0; n < N; n++) {
+            const d = Math.hypot(SX[n] - RIP.x, SY[n] - RIP.y) - R;
+            if (d > -70 && d < 70) SY[n] -= amp * Math.cos(d / 11) * Math.exp(-(d * d) / 1400);
+          }
+        }
+      }
       // contour-ish row lines
       ctx.lineWidth = 1;
       ctx.strokeStyle = rgba(C.cyan, .07);
@@ -180,7 +193,7 @@
       }
       // Points are grouped by quantized colour and alpha, then each group is filled as one
       // path: ~100 fills a frame instead of one fillStyle string + fillRect per point.
-      if (styleTheme !== light) { STYLE.fill(null); styleTheme = light; }
+      if (styleTheme !== tintSeen + (light ? 'l' : 'd')) { STYLE.fill(null); styleTheme = tintSeen + (light ? 'l' : 'd'); }
       CNT.fill(0);
       for (let n = 0; n < N; n++) {
         const x = PX[n], y = PY[n], z = PZ[n], pk = SK[n];
@@ -656,6 +669,7 @@
     mount(canvas, kind) { (scenes[kind] || scenes.diff)(canvas); }, // unknown scene: the generic code-change animation
     get paused() { return PAUSED; },
     reduced: REDUCED,
+    hk: { tint(t) { TINT = t; tintN++; }, poke(x, y, k = 1) { RIP = { x, y, k, t0: performance.now() }; } },
     setPaused(v) {
       PAUSED = !!v;
       try { PAUSED ? localStorage.setItem(MOTION_KEY, 'paused') : localStorage.removeItem(MOTION_KEY); } catch (e) {}

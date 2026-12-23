@@ -57,19 +57,25 @@
   // --- runner ------------------------------------------------------------
   function run(canvas, draw, opts = {}) {
     const ctx = canvas.getContext('2d');
-    let w = 0, h = 0, dpr = 1, visible = false, raf = 0, last = null, lastMs = opts.still ?? 6000;
+    // seen: has it ever neared the viewport? Until then it draws nothing, so canvases
+    // further down or on the other pages cost no main-thread time at boot.
+    let w = 0, h = 0, dpr = 1, visible = false, seen = false, raf = 0, last = null, lastMs = opts.still ?? 6000;
     // dt: seconds since the previous frame, so motion runs at the same speed at 30, 60 or 120 Hz
     const state = { mx: 0, my: 0, dragX: 0, dragY: 0, vx: 0, dt: 1 / 60 };
     const still = () => !visible || REDUCED || PAUSED;
-    function resize() {
-      const r = canvas.getBoundingClientRect();
+    // Sized from the ResizeObserver entry, never getBoundingClientRect(): reading layout right
+    // after a write forces a whole-page relayout per canvas at boot. Every canvas is sized by
+    // CSS, so changing its width/height attributes never feeds back into layout.
+    function resize([entry]) {
+      const r = entry.contentRect;
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       w = r.width; h = r.height;
       canvas.width = Math.max(1, w * dpr); canvas.height = Math.max(1, h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (still()) redraw();
+      if (seen && still()) redraw();
     }
     function frame(ms, dt = 1 / 60) {
+      if (!w) return; // not measured yet (the observer's first callback comes before the first paint)
       syncTheme();
       lastMs = ms; state.dt = dt;
       ctx.clearRect(0, 0, w, h);
@@ -86,8 +92,12 @@
     function start() { cancelAnimationFrame(raf); last = null; if (!still()) raf = requestAnimationFrame(loop); }
     runners.add(start);
     new ResizeObserver(resize).observe(canvas);
-    document.addEventListener('themechange', () => { if (still()) redraw(); });
-    new IntersectionObserver(([e]) => { visible = e.isIntersecting; start(); }, { rootMargin: '80px' }).observe(canvas);
+    document.addEventListener('themechange', () => { if (seen && still()) redraw(); });
+    new IntersectionObserver(([e]) => {
+      visible = e.isIntersecting;
+      if (visible && !seen) { seen = true; if (still()) redraw(); } // reduced motion / paused: the one still frame
+      start();
+    }, { rootMargin: '200px' }).observe(canvas);
 
     if (opts.interactive) {
       const host = opts.pointerTarget || canvas;
@@ -105,7 +115,6 @@
       canvas.addEventListener('lostpointercapture', release);
       host.addEventListener('pointermove', () => { if (REDUCED || PAUSED) redraw(); });
     }
-    resize();
   }
 
   // ======================================================================
@@ -117,6 +126,10 @@
     const PX = new Float32Array(N), PY = new Float32Array(N), PZ = new Float32Array(N), SL = new Float32Array(N);
     const SX = new Float32Array(N), SY = new Float32Array(N), SK = new Float32Array(N);
     const tmp = [0, 0, 0, 0];
+    // draw batching: bucket per point, its size, bucket offsets, points sorted by bucket, cached styles
+    const SKIP = 0xffff, BK = new Uint16Array(N), SR = new Float32Array(N), CNT = new Uint32Array(2048), ORD = new Uint16Array(N);
+    const STYLE = new Array(2048).fill(null);
+    let styleTheme = null;
     let yawS = 0, pitchS = 0;
     run(canvas, (ctx, w, h, t, s) => {
       const mobile = w < 900;
@@ -143,8 +156,18 @@
           const n = j * NX + i, x = (i / (NX - 1)) * 3.2 - 1.6;
           const y = height(x, z), p = cam(x, y, z, tmp);
           PX[n] = x; PY[n] = y; PZ[n] = z;
-          SL[n] = Math.abs(height(x + .05, z) - y) + Math.abs(height(x, z + .05) - y);
           SX[n] = p[0]; SY[n] = p[1]; SK[n] = p[2];
+        }
+      }
+      // Slope from the neighbouring grid points (scaled to a 0.05 step), not two more
+      // height() calls per point: a third of the noise work per frame.
+      const kx = .05 / (3.2 / (NX - 1)), kz = .05 / (2 / (NZ - 1));
+      for (let j = 0; j < NZ; j++) {
+        for (let i = 0; i < NX; i++) {
+          const n = j * NX + i, y = PY[n];
+          const ex = i < NX - 1 ? PY[n + 1] - y : y - PY[n - 1];
+          const ez = j < NZ - 1 ? PY[n + NX] - y : y - PY[n - NX];
+          SL[n] = Math.abs(ex) * kx + Math.abs(ez) * kz;
         }
       }
       // contour-ish row lines
@@ -155,20 +178,44 @@
         for (let i = 0; i < NX; i++) { const n = j * NX + i; i ? ctx.lineTo(SX[n], SY[n]) : ctx.moveTo(SX[n], SY[n]); }
         ctx.stroke();
       }
+      // Points are grouped by quantized colour and alpha, then each group is filled as one
+      // path: ~100 fills a frame instead of one fillStyle string + fillRect per point.
+      if (styleTheme !== light) { STYLE.fill(null); styleTheme = light; }
+      CNT.fill(0);
       for (let n = 0; n < N; n++) {
-        const x = PX[n], y = PY[n], z = PZ[n], slope = SL[n], pk = SK[n];
+        const x = PX[n], y = PY[n], z = PZ[n], pk = SK[n];
         const edge = Math.max(0, 1 - (x * x / 2.56 + z * z));
+        BK[n] = SKIP;
         if (edge <= 0) continue;
         const hgt = clamp((y + .55) / 1.2, 0, 1);
         const near = Math.exp(-Math.pow((x - scanX) * 5, 2));
-        const risky = slope > .07;
-        let col = mix(C.cyan, C.amber, Math.pow(hgt, 1.3));
-        let a = (.3 + hgt * .7) * Math.min(1, edge * 3) * pk;
-        if (near > .05 && risky) { col = mix(col, C.coral, near); a += near; }
+        const risky = SL[n] > .07;
+        let a = (.3 + hgt * .7) * Math.min(1, edge * 3) * pk, qn = 0;
+        if (near > .05 && risky) { qn = Math.max(1, Math.round(near * 7)); a += near; }
         else a += near * .3;
-        const r = (risky && near > .3 ? 2.6 : 1.7) * pk;
-        ctx.fillStyle = rgba(col, clamp(a, 0, 1));
-        ctx.fillRect(SX[n] - r / 2, SY[n] - r / 2, r, r);
+        const qa = Math.round(Math.min(1, clamp(a, 0, 1) * boost) * 15);
+        if (!qa) continue;
+        const b = (Math.round(Math.pow(hgt, 1.3) * 15) << 7) | (qn << 4) | qa;
+        BK[n] = b; CNT[b]++;
+        SR[n] = (risky && near > .3 ? 2.6 : 1.7) * pk;
+      }
+      // counting sort: point indices grouped by bucket
+      let M = 0;
+      for (let b = 0; b < 2048; b++) { const c = CNT[b]; CNT[b] = M; M += c; }
+      for (let n = 0; n < N; n++) { const b = BK[n]; if (b !== SKIP) ORD[CNT[b]++] = n; }
+      for (let i = 0; i < M; ) {
+        const b = BK[ORD[i]];
+        let style = STYLE[b];
+        if (!style) {
+          const qh = b >> 7, qn = (b >> 4) & 7, qa = b & 15;
+          let col = mix(C.cyan, C.amber, qh / 15);
+          if (qn) col = mix(col, C.coral, qn / 7);
+          style = STYLE[b] = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${qa / 15})`;
+        }
+        ctx.fillStyle = style;
+        ctx.beginPath();
+        while (i < M && BK[ORD[i]] === b) { const n = ORD[i++], r = SR[n]; ctx.rect(SX[n] - r / 2, SY[n] - r / 2, r, r); }
+        ctx.fill();
       }
       ctx.globalCompositeOperation = 'source-over';
     }, { interactive: true, pointerTarget: canvas.parentElement, still: 9000 });

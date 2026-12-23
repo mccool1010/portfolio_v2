@@ -23,24 +23,25 @@
   const langColor = (l) => LANG[l] || '#8b919b';
   const pretty = (n) => n.replace(/[_-]+/g, ' ').replace(/\bai\b/gi, 'AI').replace(/\bml\b/gi, 'ML').replace(/\bv(\d)\b/i, 'v$1').replace(/\b\w/g, (c) => c.toUpperCase());
 
+  // ---- hero scene: needs no data, so start it before the fetches resolve -----
+  if (window.Scenes) {
+    const mb = $('#motion-btn');
+    const syncMotion = () => { mb.textContent = Scenes.paused ? 'Play motion' : 'Pause motion'; };
+    mb.addEventListener('click', () => { Scenes.setPaused(!Scenes.paused); syncMotion(); });
+    syncMotion();
+    Scenes.hero($('#hero-scene'));
+  }
+
   // ---- load data -----------------------------------------------------------
+  // Plain fetches (no cache: 'no-store') so they reuse the <link rel="preload"> in
+  // index.html; vercel.json already makes the browser revalidate data/ on every visit.
   let profile, gh;
   if (window.__PORTFOLIO_DATA) ({ profile, github: gh } = window.__PORTFOLIO_DATA);
   else {
     [profile, gh] = await Promise.all([
-      fetch('data/profile.json', { cache: 'no-store' }).then((r) => r.json()),
-      fetch('data/github.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({ repos: [], prs: [], events: [] })),
+      fetch('data/profile.json').then((r) => r.json()),
+      fetch('data/github.json').then((r) => r.json()).catch(() => ({ repos: [], prs: [], events: [] })),
     ]);
-    // Top up the activity feed live if the synced file is more than 6h old (unauthenticated, best effort).
-    if (Date.now() - new Date(gh.generated_at || 0) > 6 * 36e5) {
-      try {
-        const r = await fetch(`https://api.github.com/users/${profile.githubUser}/events/public?per_page=30`);
-        if (r.ok) {
-          const live = (await r.json()).map((e) => ({ type: e.type, repo: e.repo.name, at: e.created_at, action: e.payload?.action || e.payload?.ref_type || null, title: e.payload?.pull_request?.title || e.payload?.issue?.title || null }));
-          if (live.length) gh.events = live;
-        }
-      } catch {}
-    }
   }
   gh.repos ||= []; gh.prs ||= []; gh.events ||= [];
   const repoBy = Object.fromEntries(gh.repos.map((r) => [r.name.toLowerCase(), r]));
@@ -62,7 +63,7 @@
   const degree = (ed0.degree || '').replace(/,\s*Computer Science (&|and) Engineering$/i, ' CSE');
   const fit = profile.role ? `<li><b>${esc(profile.role)}</b>${degree ? ` · ${esc(degree)}${ed0.when ? ` ${esc(ed0.when.replace(/\s*[–-]\s*/, '–'))}` : ''}` : ''}</li>` : '';
   $('#stats').innerHTML = fit + profile.stats.map((s) => {
-    if (s.auto === 'lastPush') { const v = ago(lastActivity); return v ? `<li>${esc(s.label)} <b>${esc(v)}</b></li>` : ''; }
+    if (s.auto === 'lastPush') { const v = ago(lastActivity); return v ? `<li>${esc(s.label)} <b id="last-active">${esc(v)}</b></li>` : ''; }
     let v = s.value, label = s.label;
     if (s.auto === 'mergedPRs') { v = gh.prs.filter((p) => p.state === 'merged').length; if (!v) return ''; if (v !== 1) label = label.replace(/^PR\b/, 'PRs'); }
     return `<li><b>${esc(v)}</b> ${esc(label)}</li>`;
@@ -157,7 +158,8 @@
 
   // swipe dots for the mobile link carousel
   const lg = $('#link-grid'), dots = $('#swipe-dots'), n = lg.children.length;
-  dots.innerHTML = Array.from({ length: n }, () => '<i></i>').join('') + '<span>swipe</span>';
+  // starts on the first card; markDot measures only once the visitor scrolls (no forced layout at boot)
+  dots.innerHTML = Array.from({ length: n }, (_, k) => (k ? '<i></i>' : '<i class="on"></i>')).join('') + '<span>swipe</span>';
   const markDot = () => {
     const first = lg.children[0]; if (!first) return;
     const step = first.getBoundingClientRect().width + 10;
@@ -165,7 +167,7 @@
     [...dots.querySelectorAll('i')].forEach((d, k) => d.classList.toggle('on', k === i));
     const hint = dots.querySelector('span'); if (hint) hint.style.opacity = lg.scrollLeft > 4 ? 0 : 1;
   };
-  lg.addEventListener('scroll', markDot, { passive: true }); markDot();
+  lg.addEventListener('scroll', markDot, { passive: true });
 
   // ---- activity: heatmap or weekly bars ------------------------------------
   const heat = $('#heatmap');
@@ -217,12 +219,30 @@
     }
   };
   // collapse runs of the same event on the same repo
-  const feed = [];
-  for (const e of gh.events) { const last = feed[feed.length - 1]; if (last && last.type === e.type && last.repo === e.repo) last.n++; else feed.push({ ...e, n: 1 }); }
-  $('#feed').innerHTML = feed.slice(0, 8).map((e) => {
-    const [icn, txt] = evText(e);
-    return `<li><span class="fi">${ic(icn)}</span><span>${txt}${e.n > 1 ? ` <span class="muted">×${e.n}</span>` : ''}</span><span class="when">${esc(ago(e.at, true))}</span></li>`;
-  }).join('') || '<li class="muted">No recent public events.</li>';
+  const renderFeed = (events) => {
+    const feed = [];
+    for (const e of events) { const last = feed[feed.length - 1]; if (last && last.type === e.type && last.repo === e.repo) last.n++; else feed.push({ ...e, n: 1 }); }
+    $('#feed').innerHTML = feed.slice(0, 8).map((e) => {
+      const [icn, txt] = evText(e);
+      return `<li><span class="fi">${ic(icn)}</span><span>${txt}${e.n > 1 ? ` <span class="muted">×${e.n}</span>` : ''}</span><span class="when">${esc(ago(e.at, true))}</span></li>`;
+    }).join('') || '<li class="muted">No recent public events.</li>';
+  };
+  renderFeed(gh.events);
+  // Top up the feed live if the synced file is more than 6h old (unauthenticated, best effort).
+  // Runs after the page has rendered, so a slow or rate-limited GitHub API never holds up first paint.
+  if (!window.__PORTFOLIO_DATA && Date.now() - new Date(gh.generated_at || 0) > 6 * 36e5) {
+    fetch(`https://api.github.com/users/${profile.githubUser}/events/public?per_page=30`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        const live = list.map((e) => ({ type: e.type, repo: e.repo.name, at: e.created_at, action: e.payload?.action || e.payload?.ref_type || null, title: e.payload?.pull_request?.title || e.payload?.issue?.title || null }));
+        if (!live.length) return;
+        renderFeed(live);
+        // the stats row rendered from the synced file; bring "last active" up to date too
+        const la = $('#last-active');
+        if (la && live[0].at > (lastActivity || '')) la.textContent = ago(live[0].at);
+      })
+      .catch(() => {});
+  }
 
   // ---- journey ---------------------------------------------------------------
   $('#exp').innerHTML = profile.experience.map((x) => `<li><span class="when">${esc(x.when)}</span><h3>${esc(x.role)}</h3><span class="org">${esc(x.org)}</span><p>${esc(x.what)}</p></li>`).join('');
@@ -304,13 +324,6 @@
   if (document.fonts) document.fonts.ready.then(() => { movePill(true); fitHeight(); });
   show(location.hash.slice(1) || 'work', { instant: true });
 
-  // ---- 3D --------------------------------------------------------------------
-  if (window.Scenes) {
-    const mb = $('#motion-btn');
-    const syncMotion = () => { mb.textContent = Scenes.paused ? 'Play motion' : 'Pause motion'; };
-    mb.addEventListener('click', () => { Scenes.setPaused(!Scenes.paused); syncMotion(); });
-    syncMotion();
-    Scenes.hero($('#hero-scene'));
-    document.querySelectorAll('canvas[data-scene]').forEach((c) => Scenes.mount(c, c.dataset.scene));
-  }
+  // ---- 3D: the case-study scenes (each draws its first frame only once it nears the viewport)
+  if (window.Scenes) document.querySelectorAll('canvas[data-scene]').forEach((c) => Scenes.mount(c, c.dataset.scene));
 })();

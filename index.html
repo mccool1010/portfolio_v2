@@ -45,9 +45,13 @@
       setInterval(apply, 60000); // flips live at 6:00 and 18:00
     })();
   </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <!-- Start the data fetches now, in parallel with CSS, instead of after app.js runs. -->
+  <link rel="preload" href="data/profile.json" as="fetch" crossorigin />
+  <link rel="preload" href="data/github.json" as="fetch" crossorigin />
+  <!-- Self-hosted fonts from this origin, fetched in parallel with the CSS: no Google round trips, and usually no font swap. -->
+  <link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -94,9 +98,11 @@
       <section class="hero">
         <canvas id="hero-scene" aria-hidden="true"></canvas>
         <div class="hero-copy wrap">
-          <p class="pill reveal"><span class="dot live"></span><span data-text="status"></span></p>
-          <h1 class="reveal"><span data-text="name"></span><em>builds things that think.</em></h1>
-          <p class="lede reveal" data-text="tagline"></p>
+          <!-- Copies of status, name and tagline from data/profile.json, so the hero paints before
+               the data arrives. app.js overwrites them with the JSON values; keep them in step. -->
+          <p class="pill reveal"><span class="dot live"></span><span data-text="status">Open to AI/ML and full-stack roles · remote or India</span></p>
+          <h1 class="reveal"><span data-text="name">Hari Krishna</span><em>builds things that think.</em></h1>
+          <p class="lede reveal" data-text="tagline">I build AI systems that leave the notebook: computer vision, LLM agents and MLOps, shipped end to end with real APIs and real interfaces.</p>
           <div class="cta reveal">
             <a class="btn btn-primary" href="#work-list" data-scroll>See the work</a>
             <a class="btn quick" href="#contact" data-link="email">Email me <span class="arr"><svg class="ic" aria-hidden="true"><use href="#i-r"/></svg></span></a>
